@@ -29,6 +29,7 @@ public:
       std::size_t capacity_bytes = DEFAULT_CAPACITY_BYTES,
       double write_bandwidth_bytes_per_sec = DEFAULT_WRITE_BW_BYTES_PER_SEC,
       double read_bandwidth_bytes_per_sec = DEFAULT_READ_BW_BYTES_PER_SEC);
+  void initializeFromDatabase();
 
   struct ExtentReservation {
     bool had_previous_extent{false};

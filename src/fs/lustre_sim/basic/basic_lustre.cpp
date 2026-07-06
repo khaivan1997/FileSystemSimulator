@@ -234,17 +234,6 @@ void load_lustre_preload(const std::string &path) {
   }
 }
 
-std::unordered_map<std::string, std::size_t> build_ost_usage() {
-  std::unordered_map<std::string, std::size_t> usage;
-  sim::core::MyDatabase::instance().forEachRecord(
-      [&](const std::string &, const sim::core::FileRecord &record) {
-        for (const auto &stripe : record.stripes) {
-          usage[stripe.ost_name] += stripe.stripe_size_bytes;
-        }
-      });
-  return usage;
-}
-
 std::size_t saturating_multiply(std::size_t lhs, std::size_t rhs) {
   if (lhs == 0 || rhs == 0)
     return 0;
@@ -263,7 +252,6 @@ void BasicLustre::registerActors(simgrid::s4u::Engine &engine,
     return;
 
   load_lustre_preload("config/lustre.json");
-  const auto ost_usage = build_ost_usage();
 
   auto *host_mgs = requireHost("mgs_host");
   auto *host_mds = requireHost("mds_host");
@@ -349,9 +337,6 @@ void BasicLustre::registerActors(simgrid::s4u::Engine &engine,
       auto disk = std::make_unique<SimpleOst>(
           ost_name, host, ost_capacity,
           ost_bandwidth.write_bytes_per_sec, ost_bandwidth.read_bytes_per_sec);
-      const auto usage_it = ost_usage.find(ost_name);
-      if (usage_it != ost_usage.end())
-        disk->set_used_bytes(usage_it->second);
       oss_disks.emplace_back(std::move(disk));
     }
 

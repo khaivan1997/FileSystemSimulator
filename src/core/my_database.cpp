@@ -57,6 +57,24 @@ void MyDatabase::markFailure(const std::string &inode,
   // Preserve existing extent information; do not overwrite committed data.
 }
 
+bool MyDatabase::swapLayouts(const std::string &inode1,
+                             const std::string &inode2) {
+  std::unique_lock<std::shared_mutex> lock(mutex_);
+  if (inode1.empty() || inode2.empty())
+    return false;
+  if (inode1 == inode2)
+    return true;
+
+  const auto it1 = records_.find(inode1);
+  const auto it2 = records_.find(inode2);
+  if (it1 == records_.end() || it2 == records_.end())
+    return false;
+
+  std::swap(it1->second.stripes, it2->second.stripes);
+  std::swap(it1->second.size_bytes, it2->second.size_bytes);
+  return true;
+}
+
 std::optional<std::size_t> MyDatabase::findStripeIndex(
     const FileRecord &record, const std::string &ost_name) const {
   auto it = std::find_if(

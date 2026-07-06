@@ -55,6 +55,7 @@ private:
   void markOstDown(const std::string& ost_name, double recovery_delay);
   void updateDownStates();
   void initializeDownStates();
+  void initializeMountedOsts();
 
   std::unordered_map<std::string, std::unique_ptr<sim::storage::OstBase>> disks_;
   std::unordered_map<std::string, double> ost_recovery_deadline_;

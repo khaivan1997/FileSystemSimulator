@@ -28,6 +28,30 @@ SimpleOst::SimpleOst(std::string name,
 {
 }
 
+void SimpleOst::initializeFromDatabase()
+{
+  local_extents_.clear();
+
+  sim::core::MyDatabase::instance().forEachRecord(
+      [&](const std::string& inode, const sim::core::FileRecord& record) {
+        for (const auto& stripe : record.stripes) {
+          if (stripe.ost_name != name())
+            continue;
+          auto [it, inserted] =
+              local_extents_.emplace(inode, stripe.stripe_size_bytes);
+          if (!inserted && stripe.stripe_size_bytes > it->second)
+            it->second = stripe.stripe_size_bytes;
+        }
+      });
+
+  std::size_t used = 0;
+  for (const auto& [inode, extent] : local_extents_) {
+    (void)inode;
+    used += extent;
+  }
+  set_used_bytes(used);
+}
+
 core::Message SimpleOst::handle(const core::Message& request)
 {
   auto started = startIo(request, request.src);
@@ -188,16 +212,6 @@ bool SimpleOst::applyWrite(const msg::IoRequest &request, std::size_t io_size,
   if (const auto it = local_extents_.find(request.inode);
       it != local_extents_.end()) {
     previous = it->second;
-  }
-
-  const auto record_opt = sim::core::MyDatabase::instance().getFile(request.inode);
-  if (record_opt.has_value()) {
-    for (const auto &stripe : record_opt->stripes) {
-      if (stripe.ost_name == name()) {
-        previous = std::max(previous, stripe.stripe_size_bytes);
-        break;
-      }
-    }
   }
 
   // Capacity on a single OST must be accounted in OST-local bytes, not by

@@ -67,6 +67,7 @@ bool OssActor::unmountOst(const std::string &ost_name) {
 }
 
 void OssActor::run() {
+  initializeMountedOsts();
   SIM_LOG_INFO(name(), "listening on host %s", host()->get_cname());
 
   auto comm = receiveAsync();
@@ -88,6 +89,16 @@ void OssActor::run() {
           defaults::ACTOR_POLL_INTERVAL_SECONDS);
     }
     reapPendingSends();
+  }
+}
+
+void OssActor::initializeMountedOsts() {
+  for (auto& [ost_name, disk] : disks_) {
+    (void)ost_name;
+    if (auto* simple_ost = dynamic_cast<SimpleOst*>(disk.get());
+        simple_ost != nullptr) {
+      simple_ost->initializeFromDatabase();
+    }
   }
 }
 

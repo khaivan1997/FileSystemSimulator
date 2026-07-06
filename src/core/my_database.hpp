@@ -40,6 +40,7 @@ public:
   void updateStripe(const std::string &inode, const std::string &ost_name,
                     std::size_t stripe_size_bytes);
   void markFailure(const std::string &inode, const std::string &ost_name);
+  bool swapLayouts(const std::string &inode1, const std::string &inode2);
 
 private:
   MyDatabase() = default;
