@@ -1,0 +1,48 @@
+{
+  "jobs": [
+    {
+      "type": "adaptive",
+      "submit_time": 61,
+      "num_nodes_min": 2,
+      "num_nodes_max": 16,
+      "application_model": "config/elastisim_workload.json",
+      "arguments": {
+        "iterations": 24,
+        "flops": 28010281208643,
+        "model_size": 303564911249,
+        "checkpoint_size": 399004473015,
+        "communication_size": 23879643869,
+        "alpha": 0.8527412240709863
+      }
+    },
+    {
+      "type": "rigid",
+      "submit_time": 81,
+      "num_nodes": 6,
+      "application_model": "config/elastisim_workload.json",
+      "arguments": {
+        "iterations": 15,
+        "flops": 196401146004155,
+        "model_size": 103865464903,
+        "checkpoint_size": 373590598860,
+        "communication_size": 77944540573,
+        "alpha": 0.7750765860099164
+      }
+    },
+    {
+      "type": "malleable",
+      "submit_time": 159,
+      "num_nodes_min": 2,
+      "num_nodes_max": 12,
+      "application_model": "config/elastisim_workload.json",
+      "arguments": {
+        "iterations": 10,
+        "flops": 131866146977721,
+        "model_size": 360742996463,
+        "checkpoint_size": 124622429992,
+        "communication_size": 161543671312,
+        "alpha": 0.7905633212996384
+      }
+    }
+  ]
+}

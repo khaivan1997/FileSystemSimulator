@@ -1,0 +1,76 @@
+<?xml version='1.0'?>
+<!DOCTYPE platform SYSTEM "https://simgrid.org/simgrid.dtd">
+<platform version="4.1">
+  <zone id="AS0" routing="Full">
+    <router id="core"/>
+    <router id="leaf_a"/>
+    <router id="leaf_b"/>
+
+    <host id="mgs_host" speed="10Gf"/>
+    <host id="mds_host" speed="10Gf"/>
+    <host id="client1_host" speed="10Gf"/>
+    <host id="oss_1_host" speed="10Gf">
+      <prop id="ost_count" value="4"/>
+      <prop id="ost_size" value="2TB"/>
+      <prop id="read_bw" value="5GBps"/>
+      <prop id="write_bw" value="4GBps"/>
+    </host>
+    <host id="oss_2_host" speed="10Gf">
+      <prop id="ost_count" value="4"/>
+      <prop id="ost_size" value="2TB"/>
+      <prop id="read_bw" value="5GBps"/>
+      <prop id="write_bw" value="4GBps"/>
+    </host>
+
+    <link id="uplink_a" bandwidth="1GBps" latency="50us"/>
+    <link id="uplink_b" bandwidth="1GBps" latency="50us"/>
+    <link id="leaf_a_host" bandwidth="2GBps" latency="20us"/>
+    <link id="leaf_b_host" bandwidth="2GBps" latency="20us"/>
+
+    <route src="leaf_a" dst="core"><link_ctn id="uplink_a"/></route>
+    <route src="leaf_b" dst="core"><link_ctn id="uplink_b"/></route>
+
+    <route src="mgs_host" dst="leaf_a"><link_ctn id="leaf_a_host"/></route>
+    <route src="mds_host" dst="leaf_a"><link_ctn id="leaf_a_host"/></route>
+    <route src="client1_host" dst="leaf_a"><link_ctn id="leaf_a_host"/></route>
+    <route src="oss_1_host" dst="leaf_b"><link_ctn id="leaf_b_host"/></route>
+    <route src="oss_2_host" dst="leaf_b"><link_ctn id="leaf_b_host"/></route>
+
+    <route src="mgs_host" dst="oss_1_host">
+      <link_ctn id="leaf_a_host"/>
+      <link_ctn id="uplink_a"/>
+      <link_ctn id="uplink_b"/>
+      <link_ctn id="leaf_b_host"/>
+    </route>
+    <route src="mds_host" dst="oss_1_host">
+      <link_ctn id="leaf_a_host"/>
+      <link_ctn id="uplink_a"/>
+      <link_ctn id="uplink_b"/>
+      <link_ctn id="leaf_b_host"/>
+    </route>
+    <route src="client1_host" dst="oss_1_host">
+      <link_ctn id="leaf_a_host"/>
+      <link_ctn id="uplink_a"/>
+      <link_ctn id="uplink_b"/>
+      <link_ctn id="leaf_b_host"/>
+    </route>
+    <route src="mgs_host" dst="oss_2_host">
+      <link_ctn id="leaf_a_host"/>
+      <link_ctn id="uplink_a"/>
+      <link_ctn id="uplink_b"/>
+      <link_ctn id="leaf_b_host"/>
+    </route>
+    <route src="mds_host" dst="oss_2_host">
+      <link_ctn id="leaf_a_host"/>
+      <link_ctn id="uplink_a"/>
+      <link_ctn id="uplink_b"/>
+      <link_ctn id="leaf_b_host"/>
+    </route>
+    <route src="client1_host" dst="oss_2_host">
+      <link_ctn id="leaf_a_host"/>
+      <link_ctn id="uplink_a"/>
+      <link_ctn id="uplink_b"/>
+      <link_ctn id="leaf_b_host"/>
+    </route>
+  </zone>
+</platform>

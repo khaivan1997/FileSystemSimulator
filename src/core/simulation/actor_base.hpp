@@ -24,6 +24,7 @@ protected:
 
   void send(const std::string& dst, const Message& msg);
   CommPtr sendAsync(const std::string& dst, const Message& msg);
+  CommPtr sendSignalAsync(const std::string& dst);
 
   Message* receiveBlocking();
   CommPtr receiveAsync();

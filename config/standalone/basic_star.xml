@@ -1,0 +1,31 @@
+<?xml version='1.0'?>
+<!DOCTYPE platform SYSTEM "https://simgrid.org/simgrid.dtd">
+<platform version="4.1">
+  <zone id="AS0" routing="Full">
+    <host id="mgs_host" speed="10Gf"/>
+    <host id="mds_host" speed="10Gf"/>
+    <host id="oss_1_host" speed="10Gf">
+      <prop id="ost_count" value="4"/>
+      <prop id="ost_size" value="2TB"/>
+      <prop id="read_bw" value="5GBps"/>
+      <prop id="write_bw" value="4GBps"/>
+    </host>
+    <host id="oss_2_host" speed="10Gf">
+      <prop id="ost_count" value="2"/>
+      <prop id="ost_size" value="2TB"/>
+      <prop id="read_bw" value="5GBps"/>
+      <prop id="write_bw" value="4GBps"/>
+    </host>
+    <host id="client1_host" speed="10Gf"/>
+    <link id="backbone" bandwidth="1GBps" latency="100us"/>
+    <route src="mgs_host" dst="oss_1_host"><link_ctn id="backbone"/></route>
+    <route src="mgs_host" dst="oss_2_host"><link_ctn id="backbone"/></route>
+    <route src="mds_host" dst="mgs_host"><link_ctn id="backbone"/></route>
+    <route src="mds_host" dst="oss_1_host"><link_ctn id="backbone"/></route>
+    <route src="mds_host" dst="oss_2_host"><link_ctn id="backbone"/></route>
+    <route src="client1_host" dst="mds_host"><link_ctn id="backbone"/></route>
+    <route src="client1_host" dst="mgs_host"><link_ctn id="backbone"/></route>
+    <route src="client1_host" dst="oss_1_host"><link_ctn id="backbone"/></route>
+    <route src="client1_host" dst="oss_2_host"><link_ctn id="backbone"/></route>
+  </zone>
+</platform>

@@ -1,0 +1,97 @@
+{
+  "on_init": {
+    "tasks": [
+      {
+        "type": "pfs_write",
+        "name": "Init checkpoint",
+        "bytes": "checkpoint_size/4",
+        "pattern": "all_ranks"
+      },
+      {
+        "type": "cpu",
+        "name": "Scatter model",
+        "bytes": "model_size",
+        "communication_pattern": "scatter"
+      },
+      {
+        "type": "pfs_read",
+        "name": "Load model",
+        "bytes": "model_size",
+        "pattern": "root_only"
+      }
+    ]
+  },
+  "on_reconfiguration": {
+    "tasks": [
+      {
+        "type": "pfs_write",
+        "name": "Reconfig checkpoint",
+        "bytes": "checkpoint_size/2",
+        "pattern": "all_ranks"
+      },
+      {
+        "type": "cpu",
+        "name": "Scatter model",
+        "bytes": "model_size",
+        "communication_pattern": "scatter"
+      },
+      {
+        "type": "pfs_read",
+        "name": "Reload model",
+        "bytes": "model_size",
+        "pattern": "root_only"
+      }
+    ]
+  },
+  "on_expansion": null,
+  "phases": [
+    {
+      "iterations": "iterations",
+      "evolving_request": "phase_iteration % 2 == 0 ? num_nodes - 4 : num_nodes + 4",
+      "tasks": [
+        {
+          "type": "pfs_write",
+          "name": "Warmup checkpoint",
+          "bytes": "checkpoint_size/2",
+          "pattern": "all_ranks"
+        },
+        {
+          "type": "cpu",
+          "name": "Compute & communicate",
+          "flops": "flops/num_nodes^alpha",
+          "computation_pattern": "uniform",
+          "bytes": "communication_size",
+          "communication_pattern": "all_to_all",
+          "coupled": true
+        },
+        {
+          "type": "pfs_write",
+          "name": "Checkpoint",
+          "bytes": "checkpoint_size",
+          "pattern": "all_ranks"
+        },
+        {
+          "type": "cpu",
+          "name": "Reduce & stage",
+          "flops": "flops/(num_nodes^alpha*2)",
+          "computation_pattern": "uniform",
+          "bytes": "communication_size/2",
+          "communication_pattern": "gather",
+          "coupled": true
+        },
+        {
+          "type": "pfs_read",
+          "name": "Restart read",
+          "bytes": "checkpoint_size",
+          "pattern": "root_only"
+        },
+        {
+          "type": "pfs_read",
+          "name": "Model readback",
+          "bytes": "model_size/2",
+          "pattern": "all_ranks"
+        }
+      ]
+    }
+  ]
+}

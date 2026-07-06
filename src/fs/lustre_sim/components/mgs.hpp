@@ -5,6 +5,7 @@
 #include "fs/lustre_sim/messages/all.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -20,7 +21,7 @@ struct MgsParams {
 
 class MgsActor : public core::ActorBase {
 public:
-  MgsActor(std::string name, simgrid::s4u::Host* host, MgsParams params);
+  MgsActor(std::string name, simgrid::s4u::Host *host, MgsParams params);
 
   void run() override;
 
@@ -34,15 +35,16 @@ private:
     double recovery_timestamp{0.0};
   };
 
-  void handleMessage(const core::Message& msg);
-  void handleOssStatus(const core::Message& msg, const msg::OssStatusUpdate& update);
-  void handleTableRequest(const core::Message& msg);
-  void handleShutdown(const core::Message& msg);
-  void handleProblemReport(const core::Message& msg, const msg::OstProblemReport& report);
-  void sendTableReady(const std::string& reason);
+  void handleMessage(const core::Message &msg);
+  void handleOssStatus(const core::Message &msg,
+                       const msg::OssStatusUpdate &update);
+  void handleTableRequest(const core::Message &msg);
+  void handleShutdown(const core::Message &msg);
+  void handleProblemReport(const core::Message &msg,
+                           const msg::OstProblemReport &report);
   std::vector<msg::OstEntry> buildTableSnapshot() const;
-  void applyStatusEntry(const std::string& source_mailbox, msg::OstEntry entry);
-  void broadcastSnapshot(const std::vector<msg::OstEntry>& snapshot);
+  void applyStatusEntry(const std::string &source_mailbox, msg::OstEntry entry);
+  void broadcastSnapshot(const std::vector<msg::OstEntry> &snapshot);
   bool hasAllOssReports() const;
 
   MgsParams params_;

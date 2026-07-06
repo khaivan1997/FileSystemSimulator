@@ -1,0 +1,80 @@
+<?xml version='1.0'?>
+<!DOCTYPE platform SYSTEM "https://simgrid.org/simgrid.dtd">
+<platform version="4.1">
+  <zone id="AS0" routing="Full">
+    <host id="batch_master" speed="20Gf">
+      <prop id="batch_system" value="true"/>
+    </host>
+    <host id="compute1" speed="15Gf">
+      <prop id="node_local_bb" value="true"/>
+      <prop id="read_bw" value="5GBps"/>
+      <prop id="write_bw" value="4GBps"/>
+      <prop id="pfs_targets" value="client1_host"/>
+    </host>
+    <host id="compute2" speed="15Gf">
+      <prop id="node_local_bb" value="true"/>
+      <prop id="read_bw" value="5GBps"/>
+      <prop id="write_bw" value="4GBps"/>
+      <prop id="pfs_targets" value="client1_host"/>
+    </host>
+    <host id="compute3" speed="15Gf">
+      <prop id="node_local_bb" value="true"/>
+      <prop id="read_bw" value="5GBps"/>
+      <prop id="write_bw" value="4GBps"/>
+      <prop id="pfs_targets" value="client1_host"/>
+    </host>
+    <host id="mgs_host" speed="10Gf"/>
+    <host id="mds_host" speed="10Gf"/>
+    <host id="client1_host" speed="10Gf"/>
+    <host id="oss_1_host" speed="10Gf">
+      <prop id="ost_count" value="4"/>
+      <prop id="ost_size" value="2TB"/>
+      <prop id="read_bw" value="5GBps"/>
+      <prop id="write_bw" value="4GBps"/>
+    </host>
+    <host id="oss_2_host" speed="10Gf">
+      <prop id="ost_count" value="2"/>
+      <prop id="ost_size" value="2TB"/>
+      <prop id="read_bw" value="5GBps"/>
+      <prop id="write_bw" value="4GBps"/>
+    </host>
+    <link id="backbone" bandwidth="1GBps" latency="80us"/>
+    <link id="client_fast" bandwidth="1000GBps" latency="0us"/>
+    <route src="batch_master" dst="compute1"><link_ctn id="backbone"/></route>
+    <route src="batch_master" dst="compute2"><link_ctn id="backbone"/></route>
+    <route src="batch_master" dst="compute3"><link_ctn id="backbone"/></route>
+    <route src="batch_master" dst="mgs_host"><link_ctn id="backbone"/></route>
+    <route src="batch_master" dst="mds_host"><link_ctn id="backbone"/></route>
+    <route src="batch_master" dst="client1_host"><link_ctn id="backbone"/></route>
+    <route src="batch_master" dst="oss_1_host"><link_ctn id="backbone"/></route>
+    <route src="batch_master" dst="oss_2_host"><link_ctn id="backbone"/></route>
+    <route src="compute1" dst="compute2"><link_ctn id="backbone"/></route>
+    <route src="compute1" dst="compute3"><link_ctn id="backbone"/></route>
+    <route src="compute1" dst="mgs_host"><link_ctn id="backbone"/></route>
+    <route src="compute1" dst="mds_host"><link_ctn id="backbone"/></route>
+    <route src="compute1" dst="client1_host"><link_ctn id="client_fast"/></route>
+    <route src="compute1" dst="oss_1_host"><link_ctn id="backbone"/></route>
+    <route src="compute1" dst="oss_2_host"><link_ctn id="backbone"/></route>
+    <route src="compute2" dst="compute3"><link_ctn id="backbone"/></route>
+    <route src="compute2" dst="mgs_host"><link_ctn id="backbone"/></route>
+    <route src="compute2" dst="mds_host"><link_ctn id="backbone"/></route>
+    <route src="compute2" dst="client1_host"><link_ctn id="client_fast"/></route>
+    <route src="compute2" dst="oss_1_host"><link_ctn id="backbone"/></route>
+    <route src="compute2" dst="oss_2_host"><link_ctn id="backbone"/></route>
+    <route src="compute3" dst="mgs_host"><link_ctn id="backbone"/></route>
+    <route src="compute3" dst="mds_host"><link_ctn id="backbone"/></route>
+    <route src="compute3" dst="client1_host"><link_ctn id="client_fast"/></route>
+    <route src="compute3" dst="oss_1_host"><link_ctn id="backbone"/></route>
+    <route src="compute3" dst="oss_2_host"><link_ctn id="backbone"/></route>
+    <route src="mgs_host" dst="mds_host"><link_ctn id="backbone"/></route>
+    <route src="mgs_host" dst="client1_host"><link_ctn id="backbone"/></route>
+    <route src="mgs_host" dst="oss_1_host"><link_ctn id="backbone"/></route>
+    <route src="mgs_host" dst="oss_2_host"><link_ctn id="backbone"/></route>
+    <route src="mds_host" dst="client1_host"><link_ctn id="backbone"/></route>
+    <route src="mds_host" dst="oss_1_host"><link_ctn id="backbone"/></route>
+    <route src="mds_host" dst="oss_2_host"><link_ctn id="backbone"/></route>
+    <route src="client1_host" dst="oss_1_host"><link_ctn id="backbone"/></route>
+    <route src="client1_host" dst="oss_2_host"><link_ctn id="backbone"/></route>
+    <route src="oss_1_host" dst="oss_2_host"><link_ctn id="backbone"/></route>
+  </zone>
+</platform>

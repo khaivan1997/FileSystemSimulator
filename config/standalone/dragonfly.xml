@@ -1,0 +1,57 @@
+<?xml version='1.0'?>
+<!DOCTYPE platform SYSTEM "https://simgrid.org/simgrid.dtd">
+<platform version="4.1">
+  <zone id="AS0" routing="Full">
+    <router id="g0r0"/>
+    <router id="g1r0"/>
+
+    <host id="mgs_host" speed="10Gf"/>
+    <host id="mds_host" speed="10Gf"/>
+    <host id="client1_host" speed="10Gf"/>
+    <host id="oss_1_host" speed="10Gf">
+      <prop id="ost_count" value="4"/>
+      <prop id="ost_size" value="2TB"/>
+      <prop id="read_bw" value="5GBps"/>
+      <prop id="write_bw" value="4GBps"/>
+    </host>
+    <host id="oss_2_host" speed="10Gf">
+      <prop id="ost_count" value="4"/>
+      <prop id="ost_size" value="2TB"/>
+      <prop id="read_bw" value="5GBps"/>
+      <prop id="write_bw" value="4GBps"/>
+    </host>
+
+    <link id="local_g0" bandwidth="2GBps" latency="20us"/>
+    <link id="local_g1" bandwidth="2GBps" latency="20us"/>
+    <link id="global" bandwidth="1GBps" latency="80us"/>
+
+    <route src="mgs_host" dst="g0r0"><link_ctn id="local_g0"/></route>
+    <route src="mds_host" dst="g0r0"><link_ctn id="local_g0"/></route>
+    <route src="client1_host" dst="g0r0"><link_ctn id="local_g0"/></route>
+    <route src="oss_1_host" dst="g0r0"><link_ctn id="local_g0"/></route>
+    <route src="oss_2_host" dst="g1r0"><link_ctn id="local_g1"/></route>
+
+    <route src="g0r0" dst="g1r0"><link_ctn id="global"/></route>
+
+    <route src="mgs_host" dst="oss_2_host">
+      <link_ctn id="local_g0"/>
+      <link_ctn id="global"/>
+      <link_ctn id="local_g1"/>
+    </route>
+    <route src="mds_host" dst="oss_2_host">
+      <link_ctn id="local_g0"/>
+      <link_ctn id="global"/>
+      <link_ctn id="local_g1"/>
+    </route>
+    <route src="client1_host" dst="oss_2_host">
+      <link_ctn id="local_g0"/>
+      <link_ctn id="global"/>
+      <link_ctn id="local_g1"/>
+    </route>
+    <route src="oss_1_host" dst="oss_2_host">
+      <link_ctn id="local_g0"/>
+      <link_ctn id="global"/>
+      <link_ctn id="local_g1"/>
+    </route>
+  </zone>
+</platform>

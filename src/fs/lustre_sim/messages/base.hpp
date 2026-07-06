@@ -1,5 +1,8 @@
 #pragma once
 
+#include "core/simulation/message.hpp"
+#include "fs/lustre_sim/utils/utils.hpp"
+
 #include <cstddef>
 #include <sstream>
 #include <string>
@@ -56,7 +59,8 @@ struct OstEntry {
   std::string debug_string() const
   {
     std::ostringstream oss;
-    oss << "OstEntry{name=" << name << ", used=" << used_bytes << ", capacity=" << capacity_bytes
+    oss << "OstEntry{name=" << name << ", used=" << used_bytes
+        << ", capacity=" << utils::capacity_to_string(capacity_bytes)
         << ", ts=" << last_report_timestamp << ", online=" << std::boolalpha << online;
     if (!online)
       oss << ", recovery=" << estimated_recovery_time;

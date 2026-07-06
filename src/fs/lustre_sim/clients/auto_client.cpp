@@ -21,24 +21,21 @@ XBT_LOG_NEW_DEFAULT_CATEGORY(fs_client, "Client actor");
 
 namespace sim::fs::lustre_sim {
 
-AutoClient::AutoClient(std::string name, simgrid::s4u::Host* host, Config params)
-    : ClientBase(std::move(name), host, makeBaseParams(params)), config_(std::move(params))
-{
-}
+AutoClient::AutoClient(std::string name, simgrid::s4u::Host *host,
+                       Config params)
+    : ClientBase(std::move(name), host, makeBaseParams(params)),
+      config_(std::move(params)) {}
 
-ClientParams AutoClient::makeBaseParams(Config& params)
-{
+ClientParams AutoClient::makeBaseParams(Config &params) {
   normalizeConfig(params);
   ClientParams base{};
   base.mds_mailbox = params.mds_mailbox;
   base.mgs_mailbox = params.mgs_mailbox;
-  base.fs_not_ready_retry_seconds = params.fs_not_ready_retry_seconds;
   base.session_timeout_seconds = params.session_timeout_seconds;
   return base;
 }
 
-void AutoClient::normalizeConfig(Config& params)
-{
+void AutoClient::normalizeConfig(Config &params) {
   if (params.metadata_size_bytes == 0)
     params.metadata_size_bytes = kDefaultMetadataBytes;
   if (params.io_size_bytes == 0)
@@ -51,17 +48,16 @@ void AutoClient::normalizeConfig(Config& params)
     params.desired_file_bytes = kDefaultDesiredFileBytes;
 }
 
-void AutoClient::run()
-{
-  const std::size_t total_sessions = std::max<std::size_t>(1, config_.session_target);
+void AutoClient::run() {
+  const std::size_t total_sessions =
+      std::max<std::size_t>(1, config_.session_target);
 
   SIM_LOG_INFO(name(),
                "starting on host %s (sessions=%zu, target_file_bytes=%zu)",
-               host()->get_cname(),
-               total_sessions,
-               config_.desired_file_bytes);
+               host()->get_cname(), total_sessions, config_.desired_file_bytes);
 
-  std::unordered_map<std::uint64_t, std::unique_ptr<AutoSimulatedClient>> active_sessions;
+  std::unordered_map<std::uint64_t, std::unique_ptr<AutoSimulatedClient>>
+      active_sessions;
   std::unordered_set<std::uint64_t> session_ids;
   std::size_t completed_sessions = 0;
   std::size_t launched_sessions = 0;
@@ -77,7 +73,7 @@ void AutoClient::run()
     std::vector<std::uint64_t> sessions_to_remove;
     sessions_to_remove.reserve(active_sessions.size());
 
-    for (auto& [id, session] : active_sessions) {
+    for (auto &[id, session] : active_sessions) {
       if (session->tick())
         activity = true;
       if (flushOutbox(*session))
@@ -86,10 +82,11 @@ void AutoClient::run()
         sessions_to_remove.push_back(id);
     }
 
-    if (auto* raw = tryReceive(inbox)) {
+    if (auto *raw = tryReceive(inbox)) {
       activity = true;
       std::unique_ptr<core::Message> msg(raw);
-      // SIM_LOG_INFO(name(), "received message id=%" PRIu64 " dst=%s", msg->id, msg->dst.c_str());
+      // SIM_LOG_INFO(name(), "received message id=%" PRIu64 " dst=%s", msg->id,
+      // msg->dst.c_str());
       auto it = active_sessions.find(msg->id);
       if (it != active_sessions.end()) {
         it->second->handleMessage(*msg);
@@ -98,7 +95,8 @@ void AutoClient::run()
         if (it->second->isComplete())
           sessions_to_remove.push_back(it->first);
       } else {
-        SIM_LOG_WARN(name(), "received message for unknown session id=%" PRIu64, msg->id);
+        SIM_LOG_WARN(name(), "received message for unknown session id=%" PRIu64,
+                     msg->id);
       }
     }
 
@@ -112,13 +110,14 @@ void AutoClient::run()
     }
 
     if (!activity)
-      simgrid::s4u::this_actor::sleep_for(0.0001);
+      simgrid::s4u::this_actor::sleep_for(
+          defaults::ACTOR_POLL_INTERVAL_SECONDS);
     reapPendingSends();
   }
 
   SIM_LOG_INFO(name(), "completed workload (%zu sessions)", completed_sessions);
 
-  auto send_shutdown = [&](const std::string& mailbox) {
+  auto send_shutdown = [&](const std::string &mailbox) {
     if (mailbox.empty())
       return;
     auto payload = std::make_unique<msg::Shutdown>();
@@ -129,14 +128,15 @@ void AutoClient::run()
   send_shutdown(params().mgs_mailbox);
 }
 
-std::unique_ptr<AutoSimulatedClient> AutoClient::createSession(std::uint64_t session_id)
-{
-  const auto& cfg = config_;
-  return std::make_unique<AutoSimulatedClient>(session_id, cfg, name(), cfg.mds_mailbox);
+std::unique_ptr<AutoSimulatedClient>
+AutoClient::createSession(std::uint64_t session_id) {
+  const auto &cfg = config_;
+  return std::make_unique<AutoSimulatedClient>(session_id, cfg, name(),
+                                               cfg.mds_mailbox);
 }
 
-std::uint64_t AutoClient::generateSessionId(std::unordered_set<std::uint64_t>& session_ids) const
-{
+std::uint64_t AutoClient::generateSessionId(
+    std::unordered_set<std::uint64_t> &session_ids) const {
   std::uint64_t id = 0;
   do {
     id = sim::util::random_uint64();
@@ -145,8 +145,7 @@ std::uint64_t AutoClient::generateSessionId(std::unordered_set<std::uint64_t>& s
   return id;
 }
 
-bool AutoClient::flushOutbox(AutoSimulatedClient& session)
-{
+bool AutoClient::flushOutbox(AutoSimulatedClient &session) {
   bool sent_any = false;
   while (session.hasOutgoing()) {
     core::Message message = session.popOutgoing();
@@ -156,10 +155,11 @@ bool AutoClient::flushOutbox(AutoSimulatedClient& session)
   return sent_any;
 }
 
-void AutoClient::startSession(std::unordered_map<std::uint64_t, std::unique_ptr<AutoSimulatedClient>>& active_sessions,
-                              std::unordered_set<std::uint64_t>& session_ids,
-                              std::size_t& launched_sessions)
-{
+void AutoClient::startSession(
+    std::unordered_map<std::uint64_t, std::unique_ptr<AutoSimulatedClient>>
+        &active_sessions,
+    std::unordered_set<std::uint64_t> &session_ids,
+    std::size_t &launched_sessions) {
   const auto session_id = generateSessionId(session_ids);
   auto session = createSession(session_id);
   session->start();

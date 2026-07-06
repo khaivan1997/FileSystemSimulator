@@ -1,0 +1,30 @@
+{
+  "jobs_file": "config/elastisim_jobs.json",
+  "platform_file": "config/integrated/cluster_star.xml",
+  "zmq_url": "ipc:///tmp/elastisim.ipc",
+  "schedule_on_job_submit": true,
+  "schedule_on_job_finalize": true,
+  "schedule_on_scheduling_point": true,
+  "schedule_on_reconfiguration": false,
+  "scheduling_interval": 0,
+  "min_scheduling_interval": 0,
+  "allow_oversubscription": false,
+  "clip_evolving_requests": true,
+  "forward_io_information": true,
+  "sensing": true,
+  "sensing_interval": 1,
+  "log_task_times": true,
+  "pfs_read_links": [
+    "backbone"
+  ],
+  "pfs_write_links": [
+    "backbone"
+  ],
+  "job_statistics": "output/elastisim_job_statistics.csv",
+  "cpu_utilization": "output/elastisim_cpu_utilization.csv",
+  "node_utilization": "output/elastisim_node_utilization.csv",
+  "network_activity": "output/elastisim_network_activity.csv",
+  "pfs_utilization": "output/elastisim_pfs_utilization.csv",
+  "gpu_utilization": "output/elastisim_gpu_utilization.csv",
+  "task_times": "output/elastisim_task_times.csv"
+}

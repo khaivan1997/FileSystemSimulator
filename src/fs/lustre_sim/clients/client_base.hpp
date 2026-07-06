@@ -11,7 +11,6 @@ namespace sim::fs::lustre_sim {
 struct ClientParams {
   std::string mds_mailbox{std::string(defaults::MDS_MAILBOX)};
   std::string mgs_mailbox{std::string(defaults::MGS_MAILBOX)};
-  double fs_not_ready_retry_seconds{5.0};
   double session_timeout_seconds{0.0};
 };
 

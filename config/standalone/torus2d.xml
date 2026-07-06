@@ -1,0 +1,75 @@
+<?xml version='1.0'?>
+<!DOCTYPE platform SYSTEM "https://simgrid.org/simgrid.dtd">
+<platform version="4.1">
+  <zone id="AS0" routing="Full">
+    <router id="r00"/>
+    <router id="r01"/>
+    <router id="r10"/>
+    <router id="r11"/>
+
+    <host id="mgs_host" speed="10Gf"/>
+    <host id="mds_host" speed="10Gf"/>
+    <host id="client1_host" speed="10Gf"/>
+    <host id="oss_1_host" speed="10Gf">
+      <prop id="ost_count" value="4"/>
+      <prop id="ost_size" value="2TB"/>
+      <prop id="read_bw" value="5GBps"/>
+      <prop id="write_bw" value="4GBps"/>
+    </host>
+    <host id="oss_2_host" speed="10Gf">
+      <prop id="ost_count" value="4"/>
+      <prop id="ost_size" value="2TB"/>
+      <prop id="read_bw" value="5GBps"/>
+      <prop id="write_bw" value="4GBps"/>
+    </host>
+
+    <link id="horizontal" bandwidth="1.5GBps" latency="60us"/>
+    <link id="vertical" bandwidth="1.5GBps" latency="60us"/>
+    <link id="host_link" bandwidth="2GBps" latency="20us"/>
+
+    <route src="r00" dst="r01"><link_ctn id="horizontal"/></route>
+    <route src="r01" dst="r11"><link_ctn id="vertical"/></route>
+    <route src="r11" dst="r10"><link_ctn id="horizontal"/></route>
+    <route src="r10" dst="r00"><link_ctn id="vertical"/></route>
+
+    <route src="mgs_host" dst="r00"><link_ctn id="host_link"/></route>
+    <route src="mds_host" dst="r00"><link_ctn id="host_link"/></route>
+    <route src="client1_host" dst="r01"><link_ctn id="host_link"/></route>
+    <route src="oss_1_host" dst="r10"><link_ctn id="host_link"/></route>
+    <route src="oss_2_host" dst="r11"><link_ctn id="host_link"/></route>
+
+    <route src="mgs_host" dst="oss_1_host">
+      <link_ctn id="host_link"/>
+      <link_ctn id="vertical"/>
+      <link_ctn id="host_link"/>
+    </route>
+    <route src="mgs_host" dst="oss_2_host">
+      <link_ctn id="host_link"/>
+      <link_ctn id="horizontal"/>
+      <link_ctn id="vertical"/>
+      <link_ctn id="host_link"/>
+    </route>
+    <route src="mds_host" dst="oss_1_host">
+      <link_ctn id="host_link"/>
+      <link_ctn id="vertical"/>
+      <link_ctn id="host_link"/>
+    </route>
+    <route src="mds_host" dst="oss_2_host">
+      <link_ctn id="host_link"/>
+      <link_ctn id="horizontal"/>
+      <link_ctn id="vertical"/>
+      <link_ctn id="host_link"/>
+    </route>
+    <route src="client1_host" dst="oss_1_host">
+      <link_ctn id="host_link"/>
+      <link_ctn id="vertical"/>
+      <link_ctn id="horizontal"/>
+      <link_ctn id="host_link"/>
+    </route>
+    <route src="client1_host" dst="oss_2_host">
+      <link_ctn id="host_link"/>
+      <link_ctn id="vertical"/>
+      <link_ctn id="host_link"/>
+    </route>
+  </zone>
+</platform>

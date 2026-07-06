@@ -8,4 +8,9 @@ ping-pong
 master-workers
 /build/
 /.idea/
+/.cache/
 /cmake-build-debug/
+/external/
+/context/
+/output/
+/docu/

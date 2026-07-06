@@ -1,0 +1,98 @@
+<?xml version='1.0'?>
+<!DOCTYPE platform SYSTEM "https://simgrid.org/simgrid.dtd">
+<platform version="4.1">
+  <zone id="AS0" routing="Full">
+    <router id="r00"/>
+    <router id="r01"/>
+    <router id="r10"/>
+    <router id="r11"/>
+
+    <host id="batch_master" speed="20Gf">
+      <prop id="batch_system" value="true"/>
+    </host>
+    <host id="compute1" speed="15Gf">
+      <prop id="node_local_bb" value="true"/>
+      <prop id="read_bw" value="5GBps"/>
+      <prop id="write_bw" value="4GBps"/>
+      <prop id="pfs_targets" value="client1_host"/>
+    </host>
+    <host id="compute2" speed="15Gf">
+      <prop id="node_local_bb" value="true"/>
+      <prop id="read_bw" value="5GBps"/>
+      <prop id="write_bw" value="4GBps"/>
+      <prop id="pfs_targets" value="client1_host"/>
+    </host>
+    <host id="compute3" speed="15Gf">
+      <prop id="node_local_bb" value="true"/>
+      <prop id="read_bw" value="5GBps"/>
+      <prop id="write_bw" value="4GBps"/>
+      <prop id="pfs_targets" value="client1_host"/>
+    </host>
+    <host id="mgs_host" speed="10Gf"/>
+    <host id="mds_host" speed="10Gf"/>
+    <host id="client1_host" speed="10Gf"/>
+    <host id="oss_1_host" speed="10Gf">
+      <prop id="ost_count" value="4"/>
+      <prop id="ost_size" value="2TB"/>
+      <prop id="read_bw" value="5GBps"/>
+      <prop id="write_bw" value="4GBps"/>
+    </host>
+    <host id="oss_2_host" speed="10Gf">
+      <prop id="ost_count" value="4"/>
+      <prop id="ost_size" value="2TB"/>
+      <prop id="read_bw" value="5GBps"/>
+      <prop id="write_bw" value="4GBps"/>
+    </host>
+
+    <link id="horizontal" bandwidth="1.5GBps" latency="60us"/>
+    <link id="vertical" bandwidth="1.5GBps" latency="60us"/>
+    <link id="host_link" bandwidth="2GBps" latency="20us"/>
+    <link id="client_fast" bandwidth="1000GBps" latency="0us"/>
+
+    <route src="r00" dst="r01"><link_ctn id="horizontal"/></route>
+    <route src="r01" dst="r11"><link_ctn id="vertical"/></route>
+    <route src="r11" dst="r10"><link_ctn id="horizontal"/></route>
+    <route src="r10" dst="r00"><link_ctn id="vertical"/></route>
+
+    <route src="batch_master" dst="r00"><link_ctn id="host_link"/></route>
+    <route src="compute1" dst="r00"><link_ctn id="host_link"/></route>
+    <route src="compute2" dst="r01"><link_ctn id="host_link"/></route>
+    <route src="compute3" dst="r10"><link_ctn id="host_link"/></route>
+    <route src="mgs_host" dst="r00"><link_ctn id="host_link"/></route>
+    <route src="mds_host" dst="r00"><link_ctn id="host_link"/></route>
+    <route src="client1_host" dst="r01"><link_ctn id="host_link"/></route>
+    <route src="compute1" dst="client1_host"><link_ctn id="client_fast"/></route>
+    <route src="compute2" dst="client1_host"><link_ctn id="client_fast"/></route>
+    <route src="compute3" dst="client1_host"><link_ctn id="client_fast"/></route>
+    <route src="oss_1_host" dst="r10"><link_ctn id="host_link"/></route>
+    <route src="oss_2_host" dst="r11"><link_ctn id="host_link"/></route>
+
+    <route src="compute1" dst="oss_1_host">
+      <link_ctn id="host_link"/>
+      <link_ctn id="vertical"/>
+      <link_ctn id="host_link"/>
+    </route>
+    <route src="compute1" dst="oss_2_host">
+      <link_ctn id="host_link"/>
+      <link_ctn id="horizontal"/>
+      <link_ctn id="vertical"/>
+      <link_ctn id="host_link"/>
+    </route>
+    <route src="compute2" dst="oss_1_host">
+      <link_ctn id="host_link"/>
+      <link_ctn id="vertical"/>
+      <link_ctn id="horizontal"/>
+      <link_ctn id="host_link"/>
+    </route>
+    <route src="compute2" dst="oss_2_host">
+      <link_ctn id="host_link"/>
+      <link_ctn id="vertical"/>
+      <link_ctn id="host_link"/>
+    </route>
+    <route src="compute3" dst="oss_2_host">
+      <link_ctn id="host_link"/>
+      <link_ctn id="horizontal"/>
+      <link_ctn id="host_link"/>
+    </route>
+  </zone>
+</platform>
