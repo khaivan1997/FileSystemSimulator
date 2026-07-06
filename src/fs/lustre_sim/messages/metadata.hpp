@@ -74,6 +74,51 @@ struct MetadataResponse : core::MessagePayload {
   }
 };
 
+struct ReqSwapLayout : core::MessagePayload {
+  std::string inode_orig;
+  std::string inode_shadow;
+
+  ReqSwapLayout(std::string inode_orig_in, std::string inode_shadow_in)
+      : inode_orig(std::move(inode_orig_in)),
+        inode_shadow(std::move(inode_shadow_in)) {}
+
+  std::unique_ptr<MessagePayload> clone() const override {
+    return std::make_unique<ReqSwapLayout>(*this);
+  }
+
+  std::string debug_string() const override {
+    std::ostringstream oss;
+    oss << "ReqSwapLayout{inode_orig=" << inode_orig
+        << ", inode_shadow=" << inode_shadow << '}';
+    return oss.str();
+  }
+};
+
+struct RespSwapLayout : core::MessagePayload {
+  bool success{false};
+  std::string inode_orig;
+  std::string inode_shadow;
+  std::string detail;
+
+  RespSwapLayout(bool success_in, std::string inode_orig_in,
+                 std::string inode_shadow_in, std::string detail_in = {})
+      : success(success_in), inode_orig(std::move(inode_orig_in)),
+        inode_shadow(std::move(inode_shadow_in)),
+        detail(std::move(detail_in)) {}
+
+  std::unique_ptr<MessagePayload> clone() const override {
+    return std::make_unique<RespSwapLayout>(*this);
+  }
+
+  std::string debug_string() const override {
+    std::ostringstream oss;
+    oss << "RespSwapLayout{success=" << std::boolalpha << success
+        << ", inode_orig=" << inode_orig << ", inode_shadow=" << inode_shadow
+        << ", detail=" << detail << '}';
+    return oss.str();
+  }
+};
+
 struct ReqReleaseLock : core::MessagePayload {
   std::string inode;
   std::string reason;

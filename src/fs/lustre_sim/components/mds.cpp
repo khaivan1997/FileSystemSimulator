@@ -82,6 +82,11 @@ void MdsActor::handleMessage(const core::Message &msg) {
     return;
   }
 
+  if (auto *swap_req = msg.as<msg::ReqSwapLayout>()) {
+    handleSwapLayout(msg, *swap_req);
+    return;
+  }
+
   if (msg.as<msg::Shutdown>() != nullptr) {
     handleShutdown(msg);
     return;
@@ -715,6 +720,81 @@ void MdsActor::handleLayoutFailure(const core::Message &msg,
   // Dynamic scale-up and retry are disabled. Layout failures are recorded and
   // finalized by lock-release handling only.
   (void)msg;
+}
+
+void MdsActor::handleSwapLayout(const core::Message& msg,
+                                const msg::ReqSwapLayout& payload) {
+  auto reply = [&](bool success, const std::string& detail) {
+    auto resp = std::make_unique<msg::RespSwapLayout>(
+        success, payload.inode_orig, payload.inode_shadow, detail);
+    core::Message response{msg.id, name(), msg.src, std::move(resp)};
+    sendAsync(msg.src, response);
+  };
+
+  if (payload.inode_orig.empty() || payload.inode_shadow.empty()) {
+    reply(false, "invalid-inode");
+    return;
+  }
+  if (payload.inode_orig == payload.inode_shadow) {
+    reply(false, "same-inode");
+    return;
+  }
+
+  const std::string owner = makeOwnerKey(msg.src, msg.id);
+  auto owns_exclusive_lock = [&](const std::string& inode) {
+    const auto lock_it = lock_states_.find(inode);
+    return lock_it != lock_states_.end() && lock_it->second.exclusive &&
+           lock_it->second.exclusive_owner == owner;
+  };
+  if (!owns_exclusive_lock(payload.inode_orig) ||
+      !owns_exclusive_lock(payload.inode_shadow)) {
+    reply(false, "lock-not-held");
+    return;
+  }
+
+  auto materialize_pending_layout_if_needed = [&](const std::string& inode) {
+    const auto record_opt = sim::core::MyDatabase::instance().getFile(inode);
+    if (record_opt.has_value() && record_opt->exists)
+      return true;
+
+    auto txn_it = pending_write_layouts_.find(inode);
+    if (txn_it == pending_write_layouts_.end() || txn_it->second.owner != owner)
+      return false;
+
+    sim::core::FileRecord record{};
+    record.exists = true;
+    record.stripes.reserve(txn_it->second.proposed.size());
+    std::size_t total_bytes = 0;
+    for (const auto& stripe : txn_it->second.proposed) {
+      std::size_t bytes = stripe.stripe_size_bytes;
+      if (txn_it->second.failed_osts.count(stripe.ost_name) != 0)
+        bytes = 0;
+      record.stripes.push_back({stripe.ost_name, bytes});
+      total_bytes += bytes;
+    }
+    record.size_bytes = total_bytes;
+    sim::core::MyDatabase::instance().upsertFile(inode, record);
+    pending_write_layouts_.erase(txn_it);
+    return true;
+  };
+
+  if (!materialize_pending_layout_if_needed(payload.inode_orig) ||
+      !materialize_pending_layout_if_needed(payload.inode_shadow)) {
+    reply(false, "missing-layout");
+    return;
+  }
+
+  const bool swapped = sim::core::MyDatabase::instance().swapLayouts(
+      payload.inode_orig, payload.inode_shadow);
+  if (!swapped) {
+    reply(false, "swap-failed");
+    return;
+  }
+
+  SIM_LOG_INFO(name(), "swapped layouts inode_orig=%s inode_shadow=%s owner=%s",
+               payload.inode_orig.c_str(), payload.inode_shadow.c_str(),
+               owner.c_str());
+  reply(true, "ok");
 }
 
 } // namespace sim::fs::lustre_sim

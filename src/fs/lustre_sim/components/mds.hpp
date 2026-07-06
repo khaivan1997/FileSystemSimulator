@@ -46,6 +46,8 @@ private:
                            const msg::ReqRevokeMetadata &payload);
   void handleLayoutFailure(const core::Message &msg,
                            const msg::LayoutFailure &failure);
+  void handleSwapLayout(const core::Message &msg,
+                        const msg::ReqSwapLayout &payload);
   void handleShutdown(const core::Message &msg);
   void respondToMetadataRequest(std::uint64_t id, const std::string &dst,
                                 const msg::MetadataRequest &request);

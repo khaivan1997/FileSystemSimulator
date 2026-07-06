@@ -41,18 +41,48 @@ public:
   const std::string& finalReason() const { return final_reason_; }
 
 private:
+  struct StripeLocation {
+    std::size_t stripe_index{0};
+    std::size_t local_offset{0};
+  };
+
+  enum class MigrationPhase {
+    Disabled,
+    AwaitSourceMetadata,
+    AwaitShadowMetadata,
+    AwaitReadAck,
+    AwaitWriteAck,
+    AwaitSwapAck,
+    Completed
+  };
+
   void enqueue(core::Message message);
   void requestMetadata(msg::MetadataIntent intent);
+  void requestMetadataForPath(const std::string& path, bool write_lock,
+                              std::size_t desired_bytes,
+                              std::size_t preferred_oss_count);
   void requestIo();
   void dispatchStripe(std::size_t stripe_index);
   void releaseLock(const std::string& reason, bool success = true,
                    bool final_result = true);
+  void releaseLockForInode(const std::string& inode, const std::string& reason,
+                           bool success, bool final_result);
   void notifyLayoutFailure(const std::string& reason, const std::string& ost_name);
+  void notifyLayoutFailureForInode(const std::string& inode,
+                                   const std::string& reason,
+                                   const std::string& ost_name);
   void reportIncompleteStripesAsFailures(const std::string& reason);
   void maybeFinishIo();
   bool allStripesCompleted() const;
   void sendRevokeRequest(const std::string& reason);
+  void sendRevokeRequestForInode(const std::string& inode,
+                                 const std::string& reason);
   void handleTimeout();
+  std::size_t sumLayoutBytes(const msg::FileLayout& layout) const;
+  std::optional<StripeLocation> locateStripe(const msg::FileLayout& layout,
+                                             std::size_t global_offset) const;
+  void dispatchNextMigrationChunk();
+  void failMigration(const std::string& reason);
 
   std::uint64_t session_id_;
   AutoClientConfig params_;
@@ -84,6 +114,19 @@ private:
   bool final_outcome_set_{false};
   bool final_success_{false};
   std::string final_reason_;
+
+  MigrationPhase migration_phase_{MigrationPhase::Disabled};
+  std::string migration_source_inode_;
+  std::string migration_shadow_inode_;
+  msg::FileLayout migration_source_layout_;
+  msg::FileLayout migration_shadow_layout_;
+  std::size_t migration_total_bytes_{0};
+  std::size_t migration_copy_offset_{0};
+  std::size_t migration_pending_chunk_bytes_{0};
+  std::size_t migration_pending_read_stripe_index_{0};
+  std::size_t migration_pending_write_stripe_index_{0};
+  bool migration_source_lock_held_{false};
+  bool migration_shadow_lock_held_{false};
 };
 
 } // namespace sim::fs::lustre_sim
