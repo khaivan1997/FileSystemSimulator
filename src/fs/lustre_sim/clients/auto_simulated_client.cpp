@@ -17,7 +17,11 @@ namespace sim::fs::lustre_sim {
 
 namespace {
 std::string ioOperationLabel(ClientIoMode mode) {
-  return mode == ClientIoMode::Read ? "Read" : "Write";
+  if (mode == ClientIoMode::Read)
+    return "Read";
+  if (mode == ClientIoMode::Migrate)
+    return "Migrate";
+  return "Write";
 }
 
 } // namespace
@@ -38,7 +42,7 @@ AutoSimulatedClient::AutoSimulatedClient(std::uint64_t session_id,
 }
 
 void AutoSimulatedClient::start() {
-  if (params_.migrate_after_io && params_.io_mode == ClientIoMode::Read) {
+  if (params_.io_mode == ClientIoMode::Migrate) {
     ++write_attempt_token_;
     migration_phase_ = MigrationPhase::AwaitSourceMetadata;
     requestMetadataForPath(file_path_, true, 0, 0);
@@ -82,8 +86,8 @@ void AutoSimulatedClient::handleMessage(const core::Message &msg) {
         return;
       }
       const std::size_t target_oss_count =
-          params_.migrate_preferred_oss_count > 0
-              ? params_.migrate_preferred_oss_count
+          params_.migration_target_stripes > 0
+              ? params_.migration_target_stripes
               : params_.preferred_oss_count;
       migration_phase_ = MigrationPhase::AwaitShadowMetadata;
       requestMetadataForPath(file_path_ + ":shadow", true, migration_total_bytes_,
@@ -133,7 +137,7 @@ void AutoSimulatedClient::handleMessage(const core::Message &msg) {
       auto payload = std::make_unique<msg::IoRequest>(
           migration_shadow_inode_, migration_pending_chunk_bytes_,
           msg::IoRequest::Operation::Write, target.ost_name, migration_copy_offset_,
-          false, params_.migrate_preferred_oss_count,
+          false, params_.migration_target_stripes,
           migration_pending_write_stripe_index_, write_attempt_token_);
       core::Message write_msg{session_id_, "", target.oss_mailbox,
                               std::move(payload)};
@@ -292,7 +296,7 @@ void AutoSimulatedClient::requestMetadata(msg::MetadataIntent intent) {
   (void)intent;
   if (awaiting_metadata_ || timed_out_)
     return;
-  if (params_.io_mode != ClientIoMode::Read)
+  if (params_.io_mode == ClientIoMode::Write)
     ++write_attempt_token_;
   requestMetadataForPath(file_path_, params_.write_lock, desired_file_bytes_,
                          params_.preferred_oss_count);
@@ -323,7 +327,7 @@ void AutoSimulatedClient::requestIo() {
     return;
   if (!inode_.has_value())
     return;
-  const bool is_write = params_.io_mode != ClientIoMode::Read;
+  const bool is_write = params_.io_mode == ClientIoMode::Write;
   if (layout_.stripes.empty()) {
     completed_ = true;
     releaseLock("no-stripes", !is_write);
@@ -399,7 +403,7 @@ void AutoSimulatedClient::dispatchStripe(std::size_t stripe_index) {
     return;
   }
 
-  const bool is_write = params_.io_mode != ClientIoMode::Read;
+  const bool is_write = params_.io_mode == ClientIoMode::Write;
   const auto op = is_write ? msg::IoRequest::Operation::Write
                            : msg::IoRequest::Operation::Read;
   auto payload = std::make_unique<msg::IoRequest>(
@@ -614,7 +618,9 @@ void AutoSimulatedClient::dispatchNextMigrationChunk() {
   const std::size_t source_remaining = src.extent_bytes - src_loc->local_offset;
   const std::size_t target_remaining = dst.extent_bytes - dst_loc->local_offset;
   const std::size_t total_remaining = migration_total_bytes_ - migration_copy_offset_;
-  std::size_t chunk = params_.io_size_bytes;
+  std::size_t chunk = params_.migration_chunk_size_bytes;
+  if (chunk == 0)
+    chunk = params_.io_size_bytes;
   if (chunk == 0)
     chunk = AutoClientConfig{}.io_size_bytes;
   if (chunk == 0)

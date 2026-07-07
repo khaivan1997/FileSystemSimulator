@@ -61,21 +61,41 @@ sim::fs::lustre_sim::AutoClientConfig
 build_session_config(const sim::integration::ElastiSimIoDescriptor &descriptor,
                      const sim::integration::ElastiSimClientConfig &config) {
   sim::fs::lustre_sim::AutoClientConfig session_config;
+  auto op_to_string = [](sim::integration::IoOperation op) {
+    if (op == sim::integration::IoOperation::Write)
+      return "write";
+    if (op == sim::integration::IoOperation::Migrate)
+      return "migrate";
+    return "read";
+  };
   session_config.mgs_mailbox = config.mgs_mailbox;
   session_config.mds_mailbox = config.mds_mailbox;
   session_config.desired_file_bytes = descriptor.bytes;
   session_config.preferred_oss_count = descriptor.preferred_oss_count;
   session_config.io_size_bytes = descriptor.bytes;
   session_config.metadata_size_bytes = descriptor.bytes;
-  session_config.write_lock =
-      descriptor.op == sim::integration::IoOperation::Write;
-  session_config.io_mode = descriptor.op == sim::integration::IoOperation::Write
-                               ? sim::fs::lustre_sim::ClientIoMode::Write
-                               : sim::fs::lustre_sim::ClientIoMode::Read;
+  session_config.migration_target_stripes = descriptor.migration_target_stripes;
+  session_config.migration_chunk_size_bytes =
+      descriptor.migration_chunk_size_bytes;
+  if (descriptor.op == sim::integration::IoOperation::Write) {
+    session_config.write_lock = true;
+    session_config.io_mode = sim::fs::lustre_sim::ClientIoMode::Write;
+  } else if (descriptor.op == sim::integration::IoOperation::Migrate) {
+    session_config.write_lock = true;
+    session_config.io_mode = sim::fs::lustre_sim::ClientIoMode::Migrate;
+  } else {
+    session_config.write_lock = false;
+    session_config.io_mode = sim::fs::lustre_sim::ClientIoMode::Read;
+  }
   session_config.session_timeout_seconds =
       sim::fs::lustre_sim::AutoClient::kDefaultSessionTimeoutSeconds;
   session_config.session_target = 1;
   session_config.job_id = descriptor.job_id; // Propagate job_id for jobstats
+  SIM_LOG_DEBUG("ElastiSimClient",
+                "build_session_config op=%s inode=%s bytes=%zu migration_target_stripes=%zu migration_chunk=%zu",
+                op_to_string(descriptor.op), descriptor.inode.c_str(),
+                descriptor.bytes, descriptor.migration_target_stripes,
+                descriptor.migration_chunk_size_bytes);
   return session_config;
 }
 
@@ -199,10 +219,15 @@ private:
         descriptor.inode);
     SIM_LOG_INFO(name(),
                  "ElastiSimClientWorker startSession id=%" PRIu64
-                 " op=%s inode=%s bytes=%zu preferred_oss_count=%zu mds=%s completion=%s",
-                 id, descriptor.op == IoOperation::Write ? "write" : "read",
+                 " op=%s inode=%s bytes=%zu preferred_oss_count=%zu migration_target_stripes=%zu mds=%s completion=%s",
+                 id,
+                 descriptor.op == IoOperation::Write
+                     ? "write"
+                     : descriptor.op == IoOperation::Migrate ? "migrate"
+                                                             : "read",
                  descriptor.inode.c_str(), descriptor.bytes,
                  descriptor.preferred_oss_count,
+                 descriptor.migration_target_stripes,
                  session_config.mds_mailbox.c_str(),
                  completion_mailbox.c_str());
     const double request_start = simgrid::s4u::Engine::get_clock();
@@ -497,11 +522,15 @@ LustreRequestHandle ElastiSimClient::performIoAsync(
   const auto mailbox = completionMailbox(handle, descriptor.node_name);
   SIM_LOG_INFO("ElastiSimClient",
                "submit handle=%" PRIu64
-               " op=%s inode=%s bytes=%zu preferred_oss_count=%zu node=%s completion=%s",
+               " op=%s inode=%s bytes=%zu preferred_oss_count=%zu migration_target_stripes=%zu node=%s completion=%s",
                handle.id,
-               descriptor.op == IoOperation::Write ? "write" : "read",
+               descriptor.op == IoOperation::Write
+                  ? "write"
+                  : descriptor.op == IoOperation::Migrate ? "migrate"
+                                                          : "read",
                descriptor.inode.c_str(), descriptor.bytes,
                descriptor.preferred_oss_count,
+               descriptor.migration_target_stripes,
                descriptor.node_name.c_str(), mailbox.c_str());
   if (on_complete) {
     std::lock_guard lock(mutex_);

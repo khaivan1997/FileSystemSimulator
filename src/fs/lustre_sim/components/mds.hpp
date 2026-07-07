@@ -10,7 +10,6 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -69,24 +68,9 @@ private:
   std::uint64_t pending_request_id_{0};
   std::vector<msg::OstEntry> cached_table_;
   double last_refresh_timestamp_{0.0};
-  struct LockState {
-    std::size_t shared_count{0};
-    bool exclusive{false};
-    std::string exclusive_owner;
-    std::unordered_map<std::string, std::size_t> shared_owners;
-  };
-  std::unordered_map<std::string, LockState> lock_states_;
   std::unordered_map<std::string, std::deque<MdsActorPendingMetadata>>
       inode_waitqueues_;
   std::deque<MdsActorPendingMetadata> pending_metadata_requests_;
-  struct PendingWriteLayout {
-    std::string owner;
-    std::size_t desired_bytes{0};
-    std::uint64_t write_attempt_token{0};
-    std::vector<sim::core::StripeRecord> proposed;
-    std::unordered_set<std::string> failed_osts;
-  };
-  std::unordered_map<std::string, PendingWriteLayout> pending_write_layouts_;
   bool metadata_paused_{false};
   bool table_ready_{false};
   bool request_needed_{false};

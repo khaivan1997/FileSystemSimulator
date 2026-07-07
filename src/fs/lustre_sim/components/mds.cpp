@@ -146,14 +146,15 @@ void MdsActor::handleRevokeRequest(const core::Message &msg,
 
   const std::string owner = makeOwnerKey(msg.src, msg.id);
   if (!payload.inode.empty() && payload.write_attempt_token != 0) {
-    auto txn_it = pending_write_layouts_.find(payload.inode);
-    if (txn_it != pending_write_layouts_.end() && txn_it->second.owner == owner &&
-        payload.write_attempt_token != txn_it->second.write_attempt_token) {
+    const bool same_owner_has_any =
+        sim::core::MyDatabase::instance().hasStagedTxn(payload.inode, owner);
+    const bool token_matches = sim::core::MyDatabase::instance().hasStagedTxn(
+        payload.inode, owner, payload.write_attempt_token);
+    if (same_owner_has_any && !token_matches) {
       SIM_LOG_WARN(name(),
                    "ignoring stale revoke inode=%s owner=%s token=%" PRIu64
-                   " expected=%" PRIu64,
-                   payload.inode.c_str(), owner.c_str(),
-                   payload.write_attempt_token, txn_it->second.write_attempt_token);
+                   " (token mismatch)",
+                   payload.inode.c_str(), owner.c_str(), payload.write_attempt_token);
       return;
     }
   }
@@ -183,14 +184,8 @@ void MdsActor::handleRevokeRequest(const core::Message &msg,
     }
   }
 
-  if (!payload.inode.empty()) {
-    auto txn_it = pending_write_layouts_.find(payload.inode);
-    if (txn_it != pending_write_layouts_.end() && txn_it->second.owner == owner) {
-      pending_write_layouts_.erase(txn_it);
-      SIM_LOG_INFO(name(), "revocation dropped pending layout inode=%s owner=%s",
-                   payload.inode.c_str(), owner.c_str());
-    }
-  }
+  if (!payload.inode.empty())
+    sim::core::MyDatabase::instance().abortTxn(payload.inode, owner);
 
   if (!payload.inode.empty())
     releaseLock(payload.inode, owner);
@@ -465,16 +460,19 @@ void MdsActor::respondToMetadataRequest(
 
   if (request_payload.write_lock && request_payload.desired_bytes > 0 &&
       !layout.stripes.empty()) {
-    PendingWriteLayout txn{};
-    txn.owner = makeOwnerKey(dst, id);
-    txn.desired_bytes = request_payload.desired_bytes;
-    txn.write_attempt_token = request_payload.write_attempt_token;
-    txn.proposed.reserve(layout.stripes.size());
+    sim::core::FileRecord staged_record{};
+    staged_record.exists = true;
+    staged_record.stripes.reserve(layout.stripes.size());
+    std::size_t staged_bytes = 0;
     for (const auto &stripe : layout.stripes) {
-      txn.proposed.push_back(
-          {stripe.ost_name, static_cast<std::size_t>(stripe.extent_bytes)});
+      const auto stripe_bytes = static_cast<std::size_t>(stripe.extent_bytes);
+      staged_record.stripes.push_back({stripe.ost_name, stripe_bytes});
+      staged_bytes += stripe_bytes;
     }
-    pending_write_layouts_[inode] = std::move(txn);
+    staged_record.size_bytes = staged_bytes;
+    const std::string owner = makeOwnerKey(dst, id);
+    sim::core::MyDatabase::instance().beginTxn(
+        inode, owner, staged_record, request_payload.write_attempt_token);
     SIM_LOG_INFO(name(),
                  "staged pending layout inode=%s owner=%s stripes=%zu desired=%zu preferred_oss_count=%zu write_attempt_token=%" PRIu64,
                  inode.c_str(), dst.c_str(), layout.stripes.size(),
@@ -530,16 +528,10 @@ void MdsActor::processMetadataRequest(MdsActorPendingMetadata request) {
 
   const std::string inode = request.inode;
   const std::string owner = makeOwnerKey(request.client, request.id);
-  auto &lock = lock_states_[inode];
-  const bool wants_write = request.request.write_lock;
-  const bool conflict =
-      (wants_write &&
-       (lock.exclusive ||
-        (lock.shared_count > 0 &&
-         (lock.shared_owners.count(owner) == 0 ||
-          lock.shared_owners.size() > 1)))) ||
-      (!wants_write && lock.exclusive && lock.exclusive_owner != owner);
-  if (conflict) {
+  const auto mode = request.request.write_lock
+                        ? sim::core::MyDatabase::LockMode::Exclusive
+                        : sim::core::MyDatabase::LockMode::Shared;
+  if (!sim::core::MyDatabase::instance().tryAcquireLock(inode, owner, mode)) {
     auto &queue = inode_waitqueues_[inode];
     queue.push_back(std::move(request));
     const auto &back = queue.back();
@@ -549,15 +541,6 @@ void MdsActor::processMetadataRequest(MdsActorPendingMetadata request) {
     return;
   }
 
-  if (wants_write) {
-    lock.exclusive = true;
-    lock.exclusive_owner = owner;
-    lock.shared_count = 0;
-    lock.shared_owners.clear();
-  } else {
-    ++lock.shared_count;
-    ++lock.shared_owners[owner];
-  }
   respondToMetadataRequest(request.id, request.client, request.request, inode);
 }
 
@@ -575,28 +558,7 @@ std::string MdsActor::deriveInode(const msg::MetadataRequest &request) const {
 }
 
 void MdsActor::releaseLock(const std::string &inode, const std::string &owner) {
-  auto it = lock_states_.find(inode);
-  if (it == lock_states_.end())
-    return;
-
-  auto &lock = it->second;
-  if (lock.exclusive && lock.exclusive_owner == owner) {
-    lock.exclusive = false;
-    lock.exclusive_owner.clear();
-  } else if (!lock.exclusive) {
-    auto owner_it = lock.shared_owners.find(owner);
-    if (owner_it != lock.shared_owners.end()) {
-      if (owner_it->second > 0)
-        --owner_it->second;
-      if (owner_it->second == 0)
-        lock.shared_owners.erase(owner_it);
-      if (lock.shared_count > 0)
-        --lock.shared_count;
-    }
-  }
-
-  if (!lock.exclusive && lock.shared_count == 0)
-    lock_states_.erase(it);
+  sim::core::MyDatabase::instance().releaseLock(inode, owner);
 
   auto queue_it = inode_waitqueues_.find(inode);
   if (queue_it == inode_waitqueues_.end())
@@ -622,16 +584,17 @@ void MdsActor::handleLockRelease(const core::Message &msg,
       payload.inode.c_str(), msg.src.c_str(), payload.reason.c_str(),
       payload.success ? "true" : "false");
   const std::string owner = makeOwnerKey(msg.src, msg.id);
-  if (auto txn_it = pending_write_layouts_.find(payload.inode);
-      txn_it != pending_write_layouts_.end() && txn_it->second.owner == owner) {
+  const bool owner_has_staged =
+      sim::core::MyDatabase::instance().hasStagedTxn(payload.inode, owner);
+  if (owner_has_staged) {
     if (payload.write_attempt_token != 0 &&
-        payload.write_attempt_token != txn_it->second.write_attempt_token) {
+        !sim::core::MyDatabase::instance().hasStagedTxn(
+            payload.inode, owner, payload.write_attempt_token)) {
       SIM_LOG_WARN(
           name(),
           "ignoring stale lock release inode=%s owner=%s token=%" PRIu64
-          " expected=%" PRIu64,
-          payload.inode.c_str(), owner.c_str(), payload.write_attempt_token,
-          txn_it->second.write_attempt_token);
+          " (token mismatch)",
+          payload.inode.c_str(), owner.c_str(), payload.write_attempt_token);
       return;
     }
     if (!payload.final_result) {
@@ -639,39 +602,33 @@ void MdsActor::handleLockRelease(const core::Message &msg,
           name(),
           "received non-final release inode=%s owner=%s; dropping pending txn",
           payload.inode.c_str(), owner.c_str());
-      pending_write_layouts_.erase(txn_it);
+      sim::core::MyDatabase::instance().abortTxn(payload.inode, owner);
       releaseLock(payload.inode, owner);
       return;
     }
-    const auto &txn = txn_it->second;
-    sim::core::FileRecord record{};
-    record.exists = true;
-    record.stripes.reserve(txn.proposed.size());
-    std::size_t committed_bytes = 0;
-    for (const auto &stripe : txn.proposed) {
-      std::size_t bytes = stripe.stripe_size_bytes;
-      if (!payload.success && txn.failed_osts.find(stripe.ost_name) != txn.failed_osts.end())
-        bytes = 0;
-      record.stripes.push_back({stripe.ost_name, bytes});
-      committed_bytes += bytes;
-    }
-    // Persist the realized size from the committed/staged stripe extents.
-    // This prevents metadata from claiming bytes that were never laid out.
-    record.size_bytes = committed_bytes;
-    sim::core::MyDatabase::instance().upsertFile(payload.inode, record);
-    if (payload.success) {
-      SIM_LOG_INFO(name(),
-                   "committed final layout inode=%s stripes=%zu bytes=%zu",
-                   payload.inode.c_str(), record.stripes.size(),
-                   committed_bytes);
+    if (sim::core::MyDatabase::instance().commitTxn(payload.inode, owner)) {
+      const auto committed_opt =
+          sim::core::MyDatabase::instance().getFile(payload.inode);
+      const std::size_t committed_bytes =
+          committed_opt.has_value() && committed_opt->size_bytes.has_value()
+              ? *committed_opt->size_bytes
+              : 0;
+      const std::size_t stripe_count =
+          committed_opt.has_value() ? committed_opt->stripes.size() : 0;
+      if (payload.success) {
+        SIM_LOG_INFO(name(),
+                     "committed final layout inode=%s stripes=%zu bytes=%zu",
+                     payload.inode.c_str(), stripe_count, committed_bytes);
+      } else {
+        SIM_LOG_INFO(name(),
+                     "committed partial layout inode=%s stripes=%zu bytes=%zu",
+                     payload.inode.c_str(), stripe_count, committed_bytes);
+      }
     } else {
-      SIM_LOG_INFO(
-          name(),
-          "committed partial layout inode=%s stripes=%zu bytes=%zu failed_osts=%zu",
-          payload.inode.c_str(), record.stripes.size(), committed_bytes,
-          txn.failed_osts.size());
+      SIM_LOG_INFO(name(),
+                   "commit skipped for inode=%s owner=%s (no staged txn)",
+                   payload.inode.c_str(), owner.c_str());
     }
-    pending_write_layouts_.erase(txn_it);
   }
   releaseLock(payload.inode, owner);
 }
@@ -690,30 +647,23 @@ void MdsActor::handleLayoutFailure(const core::Message &msg,
                msg.src.c_str(), failure.inode.c_str(), failure.ost_name.c_str(),
                failure.detail.c_str());
   const std::string owner = makeOwnerKey(msg.src, msg.id);
-  auto txn_it = pending_write_layouts_.find(failure.inode);
-  const bool has_pending_txn = txn_it != pending_write_layouts_.end();
-  const bool owner_matches = has_pending_txn && txn_it->second.owner == owner;
+  const bool owner_has_staged =
+      sim::core::MyDatabase::instance().hasStagedTxn(failure.inode, owner);
   const bool token_matches =
-      !has_pending_txn || failure.write_attempt_token == 0 ||
-      failure.write_attempt_token == txn_it->second.write_attempt_token;
-  const bool accepted_for_active_txn = owner_matches && token_matches;
-  if (accepted_for_active_txn && !failure.ost_name.empty()) {
-    txn_it->second.failed_osts.insert(failure.ost_name);
-  } else if (owner_matches &&
-             failure.write_attempt_token != 0 &&
-             failure.write_attempt_token != txn_it->second.write_attempt_token) {
+      failure.write_attempt_token == 0 ||
+      sim::core::MyDatabase::instance().hasStagedTxn(
+          failure.inode, owner, failure.write_attempt_token);
+  if (owner_has_staged && !token_matches) {
     SIM_LOG_WARN(name(),
                  "ignoring stale layout failure inode=%s ost=%s token=%" PRIu64
-                 " expected=%" PRIu64,
+                 " (token mismatch)",
                  failure.inode.c_str(), failure.ost_name.c_str(),
-                 failure.write_attempt_token, txn_it->second.write_attempt_token);
-  } else if (has_pending_txn && !owner_matches) {
-    SIM_LOG_WARN(name(),
-                 "ignoring foreign layout failure inode=%s from %s (owner=%s)",
-                 failure.inode.c_str(), owner.c_str(),
-                 txn_it->second.owner.c_str());
+                 failure.write_attempt_token);
+  } else if (owner_has_staged && !failure.ost_name.empty()) {
+    sim::core::MyDatabase::instance().markTxnFailure(
+        failure.inode, owner, failure.ost_name, failure.write_attempt_token);
   }
-  if (!failure.ost_name.empty() && !has_pending_txn &&
+  if (!failure.ost_name.empty() && !owner_has_staged &&
       failure.write_attempt_token == 0)
     sim::core::MyDatabase::instance().markFailure(failure.inode,
                                                   failure.ost_name);
@@ -741,51 +691,26 @@ void MdsActor::handleSwapLayout(const core::Message& msg,
   }
 
   const std::string owner = makeOwnerKey(msg.src, msg.id);
-  auto owns_exclusive_lock = [&](const std::string& inode) {
-    const auto lock_it = lock_states_.find(inode);
-    return lock_it != lock_states_.end() && lock_it->second.exclusive &&
-           lock_it->second.exclusive_owner == owner;
-  };
-  if (!owns_exclusive_lock(payload.inode_orig) ||
-      !owns_exclusive_lock(payload.inode_shadow)) {
+  if (!sim::core::MyDatabase::instance().ownsExclusiveLock(payload.inode_orig,
+                                                            owner) ||
+      !sim::core::MyDatabase::instance().ownsExclusiveLock(payload.inode_shadow,
+                                                           owner)) {
     reply(false, "lock-not-held");
     return;
   }
 
-  auto materialize_pending_layout_if_needed = [&](const std::string& inode) {
-    const auto record_opt = sim::core::MyDatabase::instance().getFile(inode);
-    if (record_opt.has_value() && record_opt->exists)
-      return true;
-
-    auto txn_it = pending_write_layouts_.find(inode);
-    if (txn_it == pending_write_layouts_.end() || txn_it->second.owner != owner)
-      return false;
-
-    sim::core::FileRecord record{};
-    record.exists = true;
-    record.stripes.reserve(txn_it->second.proposed.size());
-    std::size_t total_bytes = 0;
-    for (const auto& stripe : txn_it->second.proposed) {
-      std::size_t bytes = stripe.stripe_size_bytes;
-      if (txn_it->second.failed_osts.count(stripe.ost_name) != 0)
-        bytes = 0;
-      record.stripes.push_back({stripe.ost_name, bytes});
-      total_bytes += bytes;
-    }
-    record.size_bytes = total_bytes;
-    sim::core::MyDatabase::instance().upsertFile(inode, record);
-    pending_write_layouts_.erase(txn_it);
-    return true;
-  };
-
-  if (!materialize_pending_layout_if_needed(payload.inode_orig) ||
-      !materialize_pending_layout_if_needed(payload.inode_shadow)) {
+  if (!sim::core::MyDatabase::instance()
+           .getStagedOrCommitted(payload.inode_orig, owner)
+           .has_value() ||
+      !sim::core::MyDatabase::instance()
+           .getStagedOrCommitted(payload.inode_shadow, owner)
+           .has_value()) {
     reply(false, "missing-layout");
     return;
   }
 
   const bool swapped = sim::core::MyDatabase::instance().swapLayouts(
-      payload.inode_orig, payload.inode_shadow);
+      payload.inode_orig, payload.inode_shadow, owner);
   if (!swapped) {
     reply(false, "swap-failed");
     return;

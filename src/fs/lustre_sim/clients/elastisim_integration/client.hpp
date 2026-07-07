@@ -24,13 +24,15 @@ struct ElastiSimClientConfig {
   std::string mds_mailbox;
 };
 
-enum class IoOperation { Read, Write };
+enum class IoOperation { Read, Write, Migrate };
 
 struct ElastiSimIoDescriptor {
   IoOperation op{IoOperation::Read};
   std::string inode;
   std::size_t bytes{0};
   std::size_t preferred_oss_count{0};
+  std::size_t migration_target_stripes{0};
+  std::size_t migration_chunk_size_bytes{0};
   std::string job_id;
   std::string node_name;
 };
