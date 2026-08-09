@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <ranges>
 #include <unordered_set>
 
 XBT_LOG_NEW_DEFAULT_CATEGORY(fs_mds, "Metadata server actor");
@@ -31,8 +32,10 @@ inline constexpr std::string_view MIGRATION_SHADOW_CLEANUP_REASON =
 MdsActor::MdsActor(std::string name, simgrid::s4u::Host *host, MdsParams params)
     : core::ActorBase(std::move(name), host), params_(std::move(params)) {
   const bool standalone = params_.mgs_mailbox.empty();
-  table_ready_ = standalone;
-  request_needed_ = !table_ready_;
+  if (standalone)
+    setOstTableStateReady();
+  else
+    setOstTableStateNeedRefresh();
 }
 
 void MdsActor::run() {
@@ -104,15 +107,6 @@ void MdsActor::handleMetadataRequest(
     const core::Message &msg, const msg::MetadataRequest &request_payload) {
   MdsActorPendingMetadata pending{msg.id, msg.src, request_payload,
                                   deriveInode(request_payload)};
-  if (!table_ready_) {
-    enqueueMetadataRequest(std::move(pending));
-    request_needed_ = true;
-    SIM_LOG_INFO(name(),
-                 "postponed metadata request id=%" PRIu64
-                 " from %s (table not ready, queued)",
-                 msg.id, msg.src.c_str());
-    return;
-  }
   processMetadataRequest(std::move(pending));
 }
 
@@ -122,23 +116,19 @@ void MdsActor::handleOstTableResponse(
       (pending_request_id_ != 0 && msg.id == pending_request_id_);
   cached_table_ = response_payload.entries;
   const bool snapshot_empty = cached_table_.empty();
-  table_ready_ = !snapshot_empty;
-  request_needed_ = !table_ready_;
+  if (snapshot_empty)
+    setOstTableStateNeedRefresh();
+  else
+    setOstTableStateReady();
   last_refresh_timestamp_ = simgrid::s4u::Engine::get_clock();
   if (matches_pending_request) {
-    refresh_in_flight_ = false;
     pending_request_id_ = 0;
   }
 
   SIM_LOG_INFO(name(), "updated OST table (%zu entries)", cached_table_.size());
 
-  const bool can_resume_metadata = table_ready_;
-  if (can_resume_metadata) {
-    metadata_paused_ = false;
+  if (ost_table_state_.isReady()) {
     drainPendingMetadataRequests();
-  } else {
-    metadata_paused_ = true;
-    request_needed_ = true;
   }
 }
 
@@ -203,7 +193,7 @@ void MdsActor::handleRevokeRequest(const core::Message &msg,
 void MdsActor::requestOstTable() {
   if (params_.mgs_mailbox.empty())
     return;
-  if (refresh_in_flight_)
+  if (ost_table_state_.refreshInFlight())
     return;
 
   const std::uint64_t message_id = ++request_counter_;
@@ -212,8 +202,7 @@ void MdsActor::requestOstTable() {
   core::Message request{message_id, name(), params_.mgs_mailbox,
                         std::move(payload)};
   sendAsync(params_.mgs_mailbox, request);
-  refresh_in_flight_ = true;
-  request_needed_ = false;
+  setOstTableStateRefreshInFlight();
   SIM_LOG_INFO(name(), "requested OST table from %s id=%" PRIu64,
                params_.mgs_mailbox.c_str(), request.id);
 }
@@ -226,11 +215,9 @@ void MdsActor::respondToMetadataRequest(
 }
 
 void MdsActor::ensureOstTableRequest() {
-  if (!request_needed_)
+  if (!ost_table_state_.needsRefresh())
     return;
   if (params_.mgs_mailbox.empty())
-    return;
-  if (refresh_in_flight_)
     return;
   requestOstTable();
 }
@@ -498,7 +485,8 @@ void MdsActor::respondToMetadataRequest(
                "-> %s MetadataResponse{id=%" PRIu64 ", inode=%s, layout=%s}, ",
                dst.c_str(), response.id, inode.c_str(), layout_debug.c_str());
 
-  if (!refresh_in_flight_ && params_.refresh_interval_seconds > 0.0) {
+  if (!ost_table_state_.refreshInFlight() &&
+      params_.refresh_interval_seconds > 0.0) {
     const double now = simgrid::s4u::Engine::get_clock();
     if (now - last_refresh_timestamp_ >= params_.refresh_interval_seconds / 2.0)
       requestOstTable();
@@ -506,9 +494,8 @@ void MdsActor::respondToMetadataRequest(
 }
 
 void MdsActor::enqueueMetadataRequest(MdsActorPendingMetadata request) {
-  const bool already_queued = std::any_of(
-      pending_metadata_requests_.begin(), pending_metadata_requests_.end(),
-      [&](const MdsActorPendingMetadata &queued) {
+  const bool already_queued = std::ranges::any_of(
+      pending_metadata_requests_, [&](const MdsActorPendingMetadata &queued) {
         return queued.id == request.id && queued.client == request.client &&
                queued.inode == request.inode;
       });
@@ -528,7 +515,13 @@ void MdsActor::enqueueMetadataRequest(MdsActorPendingMetadata request) {
 }
 
 void MdsActor::processMetadataRequest(MdsActorPendingMetadata request) {
-  if (metadata_paused_) {
+  if (!ost_table_state_.isReady()) {
+    if (ost_table_state_.needsRefresh()) {
+      SIM_LOG_INFO(name(),
+                   "postponed metadata request id=%" PRIu64
+                   " from %s (table not ready, queued)",
+                   request.id, request.client.c_str());
+    }
     enqueueMetadataRequest(std::move(request));
     return;
   }
@@ -552,7 +545,7 @@ void MdsActor::processMetadataRequest(MdsActorPendingMetadata request) {
 }
 
 void MdsActor::drainPendingMetadataRequests() {
-  if (metadata_paused_)
+  if (!ost_table_state_.isReady())
     return;
   auto pending = std::move(pending_metadata_requests_);
   pending_metadata_requests_.clear();
@@ -580,7 +573,7 @@ void MdsActor::releaseLock(const std::string &inode, const std::string &owner) {
     auto next = std::move(queue_it->second.front());
     queue_it->second.pop_front();
     processMetadataRequest(std::move(next));
-    if (metadata_paused_)
+    if (!ost_table_state_.isReady())
       break;
   }
 

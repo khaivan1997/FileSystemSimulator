@@ -35,6 +35,15 @@ public:
   void run() override;
 
 private:
+  struct OstTableState {
+    enum class Value { Ready, NeedRefresh, RefreshInFlight };
+    Value value{Value::NeedRefresh};
+
+    bool isReady() const { return value == Value::Ready; }
+    bool needsRefresh() const { return value == Value::NeedRefresh; }
+    bool refreshInFlight() const { return value == Value::RefreshInFlight; }
+  };
+
   void handleMessage(const core::Message &msg);
   void handleMetadataRequest(const core::Message &msg,
                              const msg::MetadataRequest &request);
@@ -72,9 +81,18 @@ private:
 
   void requestOstTable();
   void ensureOstTableRequest();
+  void setOstTableStateReady() {
+    ost_table_state_.value = OstTableState::Value::Ready;
+  }
+  void setOstTableStateNeedRefresh() {
+    ost_table_state_.value = OstTableState::Value::NeedRefresh;
+  }
+  void setOstTableStateRefreshInFlight() {
+    ost_table_state_.value = OstTableState::Value::RefreshInFlight;
+  }
 
   MdsParams params_;
-  bool refresh_in_flight_{false};
+  OstTableState ost_table_state_{};
   std::uint64_t request_counter_{0};
   std::uint64_t pending_request_id_{0};
   std::vector<msg::OstEntry> cached_table_;
@@ -82,9 +100,6 @@ private:
   std::unordered_map<std::string, std::deque<MdsActorPendingMetadata>>
       inode_waitqueues_;
   std::deque<MdsActorPendingMetadata> pending_metadata_requests_;
-  bool metadata_paused_{false};
-  bool table_ready_{false};
-  bool request_needed_{false};
 };
 
 } // namespace sim::fs::lustre_sim
