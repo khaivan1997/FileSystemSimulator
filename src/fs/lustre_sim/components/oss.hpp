@@ -28,9 +28,6 @@ public:
            std::vector<std::unique_ptr<sim::storage::OstBase>> disks,
            OssParams params);
 
-  void mountOst(std::unique_ptr<sim::storage::OstBase> disk);
-  bool unmountOst(const std::string& ost_name);
-
   void run() override;
 
 private:
@@ -49,8 +46,8 @@ private:
   };
 
   void handleRequest(const sim::core::Message& msg);
+  void mountOst(std::unique_ptr<sim::storage::OstBase> disk);
   void pollPendingIo();
-  bool hasPendingIoForOst(const std::string& ost_name) const;
   void sendStatusUpdate();
   void markOstDown(const std::string& ost_name, double recovery_delay);
   void updateDownStates();

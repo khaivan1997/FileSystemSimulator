@@ -65,7 +65,6 @@ public:
   LustreRequestHandle beginRequest(const ElastiSimIoDescriptor& descriptor);
   bool completeRequest(const LustreRequestHandle& handle, bool success, std::string detail = {}, double duration = 0.0);
   void startWorker(const std::string& preferred_host = {});
-  void shutdown();
   LustreRequestHandle performIoAsync(
       const ElastiSimIoDescriptor& descriptor,
       std::function<void(const ElastiSimRequestRecord&)> on_complete);
@@ -85,7 +84,6 @@ private:
   ElastiSimClient(const ElastiSimClient&) = delete;
   ElastiSimClient& operator=(const ElastiSimClient&) = delete;
 
-  std::string ensureLocalMailbox(std::uint64_t request_id, const std::string& node_name) const;
   void ensureWorker(simgrid::s4u::Host* host);
   void markWorkerStopped();
 
@@ -93,11 +91,13 @@ private:
   ElastiSimClientConfig config_{};
   bool initialized_{false};
   bool worker_running_{false};
-  std::string worker_actor_name_{"ElastiSimClientWorker"};
+  std::string worker_actor_name_{
+      std::string(sim::fs::lustre_sim::defaults::CLIENT_WORKER_MAILBOX)};
   std::shared_ptr<Worker> worker_;
   simgrid::s4u::Host* worker_host_{nullptr};
 
   std::unordered_map<std::uint64_t, ElastiSimRequestRecord> inflight_;
+  std::string ensureLocalMailbox(std::uint64_t request_id, const std::string& node_name) const;
   std::vector<ElastiSimRequestRecord> history_;
 
   mutable std::mutex mutex_;

@@ -61,10 +61,7 @@ public:
    * Call this after simulation completes.
    */
   template <typename EventBusType> void processEvents(const EventBusType &bus) {
-    const auto &history = bus.history();
-    for (const auto &event_ptr : history) {
-      event_ptr->accept(*this);
-    }
+    bus.replay(*this);
   }
 
   /**

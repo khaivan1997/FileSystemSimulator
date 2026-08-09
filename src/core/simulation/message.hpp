@@ -5,6 +5,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace sim::core {
@@ -15,6 +16,11 @@ public:
   virtual std::unique_ptr<MessagePayload> clone() const = 0;
   virtual std::string debug_string() const { return "<payload>"; }
   virtual std::size_t payload_size_bytes() const { return sizeof(*this); }
+
+  // Human-readable concrete type name for dispatch logging/diagnostics.
+  // Pure virtual: every concrete payload must supply a clean literal, so a new
+  // message type cannot be added without a name.
+  virtual std::string_view type_name() const = 0;
 };
 
 struct Message {

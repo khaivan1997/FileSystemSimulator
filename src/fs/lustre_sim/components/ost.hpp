@@ -59,6 +59,7 @@ public:
   IoStartResult startIo(const core::Message& request, const std::string& owner);
   core::Message finishIo(PreparedIo&& prepared, double duration_seconds,
                          bool success = true, std::string detail = {});
+  std::size_t releaseInodeExtent(const std::string& inode);
 
 private:
   bool acquireLock(const std::string &inode, const std::string &owner);

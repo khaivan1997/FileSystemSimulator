@@ -82,6 +82,11 @@ private:
   std::optional<StripeLocation> locateStripe(const msg::FileLayout& layout,
                                              std::size_t global_offset) const;
   void dispatchNextMigrationChunk();
+  void handleSourceMetadata(const msg::MetadataResponse& metadata);
+  void handleShadowMetadata(const msg::MetadataResponse& metadata);
+  void handleMigrationReadAck(const msg::RespIoDone& io);
+  void handleMigrationWriteAck(const msg::RespIoDone& io);
+  void handleSwapResponse(const msg::RespSwapLayout& swap);
   void failMigration(const std::string& reason);
 
   std::uint64_t session_id_;

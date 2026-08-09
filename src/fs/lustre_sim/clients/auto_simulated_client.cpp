@@ -68,45 +68,18 @@ void AutoSimulatedClient::handleMessage(const core::Message &msg) {
     return;
   }
 
+  if (auto *swap = msg.as<msg::RespSwapLayout>()) {
+    handleSwapResponse(*swap);
+    return;
+  }
+
   if (auto *metadata = msg.as<msg::MetadataResponse>()) {
     if (migration_phase_ == MigrationPhase::AwaitSourceMetadata) {
-      awaiting_metadata_ = false;
-      migration_source_inode_ = metadata->inode;
-      migration_source_layout_ = metadata->layout;
-      migration_total_bytes_ = sumLayoutBytes(migration_source_layout_);
-      migration_source_lock_held_ = true;
-      if (migration_total_bytes_ == 0) {
-        releaseLockForInode(migration_source_inode_, "migrate-empty-source",
-                            true, true);
-        completed_ = true;
-        final_outcome_set_ = true;
-        final_success_ = true;
-        final_reason_ = "migrate-empty-source";
-        migration_phase_ = MigrationPhase::Completed;
-        return;
-      }
-      const std::size_t target_oss_count =
-          params_.migration_target_stripes > 0
-              ? params_.migration_target_stripes
-              : params_.preferred_oss_count;
-      migration_phase_ = MigrationPhase::AwaitShadowMetadata;
-      requestMetadataForPath(file_path_ + ":shadow", true, migration_total_bytes_,
-                             target_oss_count);
+      handleSourceMetadata(*metadata);
       return;
     }
     if (migration_phase_ == MigrationPhase::AwaitShadowMetadata) {
-      awaiting_metadata_ = false;
-      migration_shadow_inode_ = metadata->inode;
-      migration_shadow_layout_ = metadata->layout;
-      migration_shadow_lock_held_ = true;
-      const std::size_t shadow_capacity = sumLayoutBytes(migration_shadow_layout_);
-      if (migration_shadow_layout_.stripes.empty() ||
-          shadow_capacity < migration_total_bytes_) {
-        failMigration("shadow-layout-insufficient");
-        return;
-      }
-      migration_copy_offset_ = 0;
-      dispatchNextMigrationChunk();
+      handleShadowMetadata(*metadata);
       return;
     }
     awaiting_metadata_ = false;
@@ -129,29 +102,11 @@ void AutoSimulatedClient::handleMessage(const core::Message &msg) {
 
   if (auto *io = msg.as<msg::RespIoDone>()) {
     if (migration_phase_ == MigrationPhase::AwaitReadAck) {
-      if (!io->success) {
-        failMigration(io->detail.empty() ? "migrate-read-failed" : io->detail);
-        return;
-      }
-      const auto &target = migration_shadow_layout_.stripes[migration_pending_write_stripe_index_];
-      auto payload = std::make_unique<msg::IoRequest>(
-          migration_shadow_inode_, migration_pending_chunk_bytes_,
-          msg::IoRequest::Operation::Write, target.ost_name, migration_copy_offset_,
-          false, params_.migration_target_stripes,
-          migration_pending_write_stripe_index_, write_attempt_token_);
-      core::Message write_msg{session_id_, "", target.oss_mailbox,
-                              std::move(payload)};
-      enqueue(std::move(write_msg));
-      migration_phase_ = MigrationPhase::AwaitWriteAck;
+      handleMigrationReadAck(*io);
       return;
     }
     if (migration_phase_ == MigrationPhase::AwaitWriteAck) {
-      if (!io->success) {
-        failMigration(io->detail.empty() ? "migrate-write-failed" : io->detail);
-        return;
-      }
-      migration_copy_offset_ += migration_pending_chunk_bytes_;
-      dispatchNextMigrationChunk();
+      handleMigrationWriteAck(*io);
       return;
     }
     const std::size_t idx = io->stripe_index;
@@ -166,29 +121,6 @@ void AutoSimulatedClient::handleMessage(const core::Message &msg) {
       return;
     }
 
-    if (auto *swap = msg.as<msg::RespSwapLayout>()) {
-      if (migration_phase_ != MigrationPhase::AwaitSwapAck)
-        return;
-      if (!swap->success) {
-        failMigration(swap->detail.empty() ? "swap-layout-failed" : swap->detail);
-        return;
-      }
-      if (migration_source_lock_held_) {
-        releaseLockForInode(migration_source_inode_, "migrate-complete", true,
-                            true);
-      }
-      if (migration_shadow_lock_held_) {
-        sendRevokeRequestForInode(migration_shadow_inode_, "migrate-shadow-cleanup");
-        releaseLockForInode(migration_shadow_inode_, "migrate-shadow-cleanup", true,
-                            false);
-      }
-      completed_ = true;
-      final_outcome_set_ = true;
-      final_success_ = true;
-      final_reason_ = "migrate-complete";
-      migration_phase_ = MigrationPhase::Completed;
-      return;
-    }
     const double disk_duration = io->disk_duration_seconds;
     double cycle_duration = disk_duration;
     if (idx < stripe_sent_at_.size() && stripe_sent_at_[idx] > 0.0) {
@@ -644,6 +576,99 @@ void AutoSimulatedClient::dispatchNextMigrationChunk() {
   core::Message read_msg{session_id_, "", src.oss_mailbox, std::move(payload)};
   enqueue(std::move(read_msg));
   migration_phase_ = MigrationPhase::AwaitReadAck;
+}
+
+void AutoSimulatedClient::handleSourceMetadata(
+    const msg::MetadataResponse &metadata) {
+  awaiting_metadata_ = false;
+  migration_source_inode_ = metadata.inode;
+  migration_source_layout_ = metadata.layout;
+  migration_total_bytes_ = sumLayoutBytes(migration_source_layout_);
+  migration_source_lock_held_ = true;
+  if (migration_total_bytes_ == 0) {
+    releaseLockForInode(migration_source_inode_, "migrate-empty-source", true,
+                        true);
+    completed_ = true;
+    final_outcome_set_ = true;
+    final_success_ = true;
+    final_reason_ = "migrate-empty-source";
+    migration_phase_ = MigrationPhase::Completed;
+    return;
+  }
+  // MetadataRequest.preferred_oss_count is an OSS-selection cap (not an exact
+  // stripe count). For migration we reuse migration_target_stripes as that cap
+  // so shadow allocation is constrained to approximately that many OSSes.
+  const std::size_t target_oss_count =
+      params_.migration_target_stripes > 0 ? params_.migration_target_stripes
+                                           : params_.preferred_oss_count;
+  migration_phase_ = MigrationPhase::AwaitShadowMetadata;
+  requestMetadataForPath(file_path_ + ":shadow", true, migration_total_bytes_,
+                         target_oss_count);
+}
+
+void AutoSimulatedClient::handleShadowMetadata(
+    const msg::MetadataResponse &metadata) {
+  awaiting_metadata_ = false;
+  migration_shadow_inode_ = metadata.inode;
+  migration_shadow_layout_ = metadata.layout;
+  migration_shadow_lock_held_ = true;
+  const std::size_t shadow_capacity = sumLayoutBytes(migration_shadow_layout_);
+  if (migration_shadow_layout_.stripes.empty() ||
+      shadow_capacity < migration_total_bytes_) {
+    failMigration("shadow-layout-insufficient");
+    return;
+  }
+  migration_copy_offset_ = 0;
+  dispatchNextMigrationChunk();
+}
+
+void AutoSimulatedClient::handleMigrationReadAck(const msg::RespIoDone &io) {
+  if (!io.success) {
+    failMigration(io.detail.empty() ? "migrate-read-failed" : io.detail);
+    return;
+  }
+  const auto &target =
+      migration_shadow_layout_.stripes[migration_pending_write_stripe_index_];
+  auto payload = std::make_unique<msg::IoRequest>(
+      migration_shadow_inode_, migration_pending_chunk_bytes_,
+      msg::IoRequest::Operation::Write, target.ost_name, migration_copy_offset_,
+      false, params_.migration_target_stripes,
+      migration_pending_write_stripe_index_, write_attempt_token_);
+  core::Message write_msg{session_id_, "", target.oss_mailbox,
+                          std::move(payload)};
+  enqueue(std::move(write_msg));
+  migration_phase_ = MigrationPhase::AwaitWriteAck;
+}
+
+void AutoSimulatedClient::handleMigrationWriteAck(const msg::RespIoDone &io) {
+  if (!io.success) {
+    failMigration(io.detail.empty() ? "migrate-write-failed" : io.detail);
+    return;
+  }
+  migration_copy_offset_ += migration_pending_chunk_bytes_;
+  dispatchNextMigrationChunk();
+}
+
+void AutoSimulatedClient::handleSwapResponse(const msg::RespSwapLayout &swap) {
+  if (migration_phase_ != MigrationPhase::AwaitSwapAck)
+    return;
+  if (!swap.success) {
+    failMigration(swap.detail.empty() ? "swap-layout-failed" : swap.detail);
+    return;
+  }
+  if (migration_source_lock_held_) {
+    releaseLockForInode(migration_source_inode_, "migrate-complete", true, true);
+  }
+  if (migration_shadow_lock_held_) {
+    sendRevokeRequestForInode(migration_shadow_inode_, "migrate-shadow-cleanup");
+    releaseLockForInode(migration_shadow_inode_, "migrate-shadow-cleanup", true,
+                        false);
+  }
+  completed_ = true;
+  final_outcome_set_ = true;
+  final_success_ = true;
+  final_reason_ = "migrate-complete";
+  migration_phase_ = MigrationPhase::Completed;
 }
 
 void AutoSimulatedClient::failMigration(const std::string& reason) {

@@ -6,6 +6,8 @@
 
 namespace sim::fs::lustre_sim {
 
+inline constexpr double kDefaultSessionTimeoutSeconds = 50.0;
+
 enum class ClientIoMode : std::uint8_t { Read, Write, Migrate };
 
 struct AutoClientConfig : ClientParams {

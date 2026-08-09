@@ -50,22 +50,6 @@ void OssActor::mountOst(std::unique_ptr<sim::storage::OstBase> disk) {
   SIM_LOG_INFO(name(), "mounted OST %s", disk_name.c_str());
 }
 
-bool OssActor::unmountOst(const std::string &ost_name) {
-  if (hasPendingIoForOst(ost_name)) {
-    SIM_LOG_WARN(name(),
-                 "cannot unmount OST %s while I/O is in flight",
-                 ost_name.c_str());
-    return false;
-  }
-  auto it = disks_.find(ost_name);
-  if (it == disks_.end())
-    return false;
-  disks_.erase(it);
-  ost_recovery_deadline_.erase(ost_name);
-  SIM_LOG_INFO(name(), "unmounted OST %s", ost_name.c_str());
-  return true;
-}
-
 void OssActor::run() {
   initializeMountedOsts();
   SIM_LOG_INFO(name(), "listening on host %s", host()->get_cname());
@@ -116,6 +100,37 @@ void OssActor::handleRequest(const core::Message &msg) {
     return;
   }
 
+  if (const auto *reclaim_req = msg.as<msg::ReqReclaimInode>()) {
+    sim::storage::OstBase *disk = nullptr;
+    if (!reclaim_req->ost_name.empty()) {
+      const auto it = disks_.find(reclaim_req->ost_name);
+      if (it != disks_.end())
+        disk = it->second.get();
+    } else if (disks_.size() == 1) {
+      disk = disks_.begin()->second.get();
+    }
+    if (disk == nullptr) {
+      SIM_LOG_WARN(name(),
+                   "reclaim request for inode=%s ignored: unknown ost=%s",
+                   reclaim_req->inode.c_str(), reclaim_req->ost_name.c_str());
+      return;
+    }
+    if (auto *simple_ost = dynamic_cast<SimpleOst *>(disk); simple_ost != nullptr) {
+      const std::size_t reclaimed =
+          simple_ost->releaseInodeExtent(reclaim_req->inode);
+      SIM_LOG_INFO(name(),
+                   "reclaim inode=%s ost=%s reclaimed=%zu reason=%s used=%zu/%zu",
+                   reclaim_req->inode.c_str(), disk->name().c_str(), reclaimed,
+                   reclaim_req->reason.c_str(), disk->used_bytes(),
+                   disk->capacity_bytes());
+    } else {
+      SIM_LOG_WARN(name(),
+                   "reclaim request for inode=%s ignored: unsupported OST model %s",
+                   reclaim_req->inode.c_str(), disk->name().c_str());
+    }
+    return;
+  }
+
   if (const auto *io_req = msg.as<msg::IoRequest>()) {
     sim::storage::OstBase *disk = nullptr;
     if (io_req != nullptr && !io_req->ost_name.empty()) {
@@ -128,7 +143,9 @@ void OssActor::handleRequest(const core::Message &msg) {
 
     if (disk == nullptr || ost_recovery_deadline_.count(disk->name()) != 0) {
       auto payload = std::make_unique<msg::RespIoDone>(
-          false, io_req ? io_req->inode : std::string{}, 0, disk == nullptr ? "unknown-ost" : "ost-down",
+          false, io_req ? io_req->inode : std::string{}, 0,
+          disk == nullptr ? std::string(defaults::IO_STATUS_UNKNOWN_OST)
+                          : std::string(defaults::IO_STATUS_OST_DOWN),
           disk ? disk->used_bytes() : 0, disk ? disk->capacity_bytes() : 0,
           io_req ? io_req->stripe_index : 0,
           io_req ? io_req->write_attempt_token : 0, 0.0);
@@ -158,7 +175,8 @@ void OssActor::handleRequest(const core::Message &msg) {
                                  std::move(*started.pending_io));
       } else {
         auto payload = std::make_unique<msg::RespIoDone>(
-            false, io_req->inode, 0, "internal-startio-empty",
+            false, io_req->inode, 0,
+            std::string(defaults::IO_STATUS_INTERNAL_STARTIO_EMPTY),
             simple_ost->used_bytes(), simple_ost->capacity_bytes(),
             io_req->stripe_index, io_req->write_attempt_token, 0.0);
         sim::core::Message response{msg.id, name(), msg.src, std::move(payload)};
@@ -203,7 +221,7 @@ void OssActor::pollPendingIo() {
       if (pending.prepared.activity == nullptr) {
         is_complete = true;
         success = false;
-        detail = "missing-activity";
+        detail = std::string(defaults::IO_STATUS_MISSING_ACTIVITY);
       } else {
         is_complete = pending.prepared.activity->test();
         if (!is_complete) {
@@ -214,10 +232,10 @@ void OssActor::pollPendingIo() {
         success = (state == simgrid::s4u::Activity::State::FINISHED);
         if (!success) {
           detail = state == simgrid::s4u::Activity::State::FAILED
-                       ? "io-failed"
+                       ? std::string(defaults::IO_STATUS_FAILED)
                        : state == simgrid::s4u::Activity::State::CANCELED
-                             ? "io-canceled"
-                             : "io-not-finished";
+                             ? std::string(defaults::IO_STATUS_CANCELED)
+                             : std::string(defaults::IO_STATUS_NOT_FINISHED);
         }
       }
     } catch (const std::exception& e) {
@@ -247,14 +265,6 @@ void OssActor::pollPendingIo() {
       pending_io_[i] = std::move(pending_io_.back());
     pending_io_.pop_back();
   }
-}
-
-bool OssActor::hasPendingIoForOst(const std::string& ost_name) const {
-  for (const auto& pending : pending_io_) {
-    if (pending.ost != nullptr && pending.ost->name() == ost_name)
-      return true;
-  }
-  return false;
 }
 
 void OssActor::sendStatusUpdate() {

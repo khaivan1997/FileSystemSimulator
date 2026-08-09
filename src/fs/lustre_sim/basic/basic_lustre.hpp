@@ -9,7 +9,7 @@ namespace sim::fs::lustre_sim {
 
 class BasicLustre {
 public:
-  void registerActors(simgrid::s4u::Engine &engine, bool spawn_autoclient);
+  void registerActors(simgrid::s4u::Engine &engine);
   void finish();
 };
 

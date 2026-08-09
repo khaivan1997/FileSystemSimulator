@@ -15,7 +15,7 @@
 
 namespace {
 
-enum class SimulationMode { Integrated, Standalone, AutoSimulated };
+enum class SimulationMode { Integrated, Standalone };
 
 SimulationMode parse_mode(int argc, char* argv[])
 {
@@ -25,8 +25,6 @@ SimulationMode parse_mode(int argc, char* argv[])
       return SimulationMode::Standalone;
     if (value == "integrated")
       return SimulationMode::Integrated;
-    if (value == "auto-simulated")
-      return SimulationMode::AutoSimulated;
   }
   return SimulationMode::Integrated;
 }
@@ -44,7 +42,7 @@ std::filesystem::path resolve_platform_path(const std::filesystem::path& fallbac
   return fallback;
 }
 
-int runStandalone(int argc, char* argv[], bool spawn_autoclient)
+int runStandalone(int argc, char* argv[])
 {
   const bool lustre_enabled = sim::fs::lustre_sim::config::lustre_enabled();
   if (lustre_enabled) {
@@ -70,7 +68,7 @@ int runStandalone(int argc, char* argv[], bool spawn_autoclient)
 
   sim::fs::lustre_sim::BasicLustre simulation;
   if (lustre_enabled) {
-    simulation.registerActors(engine, spawn_autoclient);
+    simulation.registerActors(engine);
     sim::core::events::publish_annotation(
         "BasicLustre", "EngineStart", "Actors registered, starting engine loop");
   }
@@ -94,9 +92,7 @@ int runIntegrated(int argc, char* argv[])
 int main(int argc, char* argv[])
 {
   const auto mode = parse_mode(argc, argv);
-  if (mode == SimulationMode::AutoSimulated)
-    return runStandalone(argc, argv, true);
   if (mode == SimulationMode::Standalone)
-    return runStandalone(argc, argv, false);
+    return runStandalone(argc, argv);
   return runIntegrated(argc, argv);
 }

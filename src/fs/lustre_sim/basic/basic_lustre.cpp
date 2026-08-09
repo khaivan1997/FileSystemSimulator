@@ -5,7 +5,6 @@
 #include "core/report/event_exporter.hpp"
 #include "core/report/simulation_report.hpp"
 #include "core/simulation/actor_base.hpp"
-#include "fs/lustre_sim/clients/auto_client.hpp"
 #include "fs/lustre_sim/config/runtime_flags.hpp"
 #include "fs/lustre_sim/components/mds.hpp"
 #include "fs/lustre_sim/components/mgs.hpp"
@@ -16,7 +15,6 @@
 #include <simgrid/s4u.hpp>
 #include <xbt/parse_units.hpp>
 
-#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
@@ -234,20 +232,11 @@ void load_lustre_preload(const std::string &path) {
   }
 }
 
-std::size_t saturating_multiply(std::size_t lhs, std::size_t rhs) {
-  if (lhs == 0 || rhs == 0)
-    return 0;
-  if (lhs > std::numeric_limits<std::size_t>::max() / rhs)
-    return std::numeric_limits<std::size_t>::max();
-  return lhs * rhs;
-}
-
 } // namespace
 
 namespace sim::fs::lustre_sim {
 
-void BasicLustre::registerActors(simgrid::s4u::Engine &engine,
-                                 bool spawn_autoclient) {
+void BasicLustre::registerActors(simgrid::s4u::Engine &engine) {
   if (!sim::fs::lustre_sim::config::lustre_enabled())
     return;
 
@@ -286,37 +275,6 @@ void BasicLustre::registerActors(simgrid::s4u::Engine &engine,
   OssParams oss_params{};
   oss_params.mds_mailbox = std::string(defaults::MDS_MAILBOX);
 
-  std::shared_ptr<AutoClient> client;
-  if (spawn_autoclient) {
-    AutoClient::Config client_params{};
-    client_params.mgs_mailbox = std::string(defaults::MGS_MAILBOX);
-    const std::size_t configured_session_target =
-        client_params.session_target > 0 ? client_params.session_target
-                                         : AutoClient::kDefaultSessionTarget;
-    const std::size_t session_target =
-        std::max<std::size_t>(1, configured_session_target);
-    const std::size_t stripes_available = total_osts == 0 ? 1 : total_osts;
-    const std::size_t default_capacity =
-        sim::fs::lustre_sim::SimpleOst::DEFAULT_CAPACITY_BYTES;
-    if (default_capacity == std::numeric_limits<std::size_t>::max()) {
-      // Unlimited OST capacity means "fill until capacity" is undefined.
-      // Keep standalone auto-client target finite and stable.
-      client_params.desired_file_bytes = saturating_multiply(
-          AutoClient::kDefaultDesiredFileBytes, stripes_available);
-    } else {
-      const std::size_t per_stripe_goal = (default_capacity / session_target) + 1;
-      client_params.desired_file_bytes =
-          saturating_multiply(per_stripe_goal, stripes_available);
-    }
-    client = std::make_shared<AutoClient>(std::string(defaults::CLIENT_MAILBOX),
-                                          host_client, client_params);
-
-    sim::core::events::publish_annotation(
-        "BasicLustre", "ClientConfig",
-        "sessions=" + std::to_string(session_target) + ", target_bytes=" +
-            std::to_string(client_params.desired_file_bytes));
-  }
-
   engine.add_actor(defaults::MGS_MAILBOX.data(), host_mgs,
                    [mgs]() { mgs->run(); });
   engine.add_actor(defaults::MDS_MAILBOX.data(), host_mds,
@@ -344,13 +302,8 @@ void BasicLustre::registerActors(simgrid::s4u::Engine &engine,
                                           oss_params);
     engine.add_actor(mailbox, host, [oss]() { oss->run(); });
   }
-  if (spawn_autoclient) {
-    engine.add_actor(defaults::CLIENT_MAILBOX.data(), host_client,
-                     [client]() { client->run(); });
-  } else {
-    engine.add_actor("ClientAnchor", host_client,
-                     []() { simgrid::s4u::this_actor::sleep_for(1e9); });
-  }
+  engine.add_actor("ClientAnchor", host_client,
+                   []() { simgrid::s4u::this_actor::sleep_for(1e9); });
 }
 
 void BasicLustre::finish() {

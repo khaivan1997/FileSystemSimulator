@@ -54,8 +54,6 @@ public:
   bool swapLayouts(const std::string &inode1, const std::string &inode2,
                    const std::string &owner = {});
   void beginTxn(const std::string &inode, const std::string &owner,
-                const FileRecord &record);
-  void beginTxn(const std::string &inode, const std::string &owner,
                 const FileRecord &record, std::uint64_t write_attempt_token);
   bool commitTxn(const std::string &inode, const std::string &owner);
   void abortTxn(const std::string &inode, const std::string &owner);

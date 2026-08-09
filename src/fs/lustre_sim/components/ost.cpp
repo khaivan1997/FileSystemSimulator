@@ -2,6 +2,7 @@
 
 #include "core/my_database.hpp"
 #include "core/simulation/logging.hpp"
+#include "fs/lustre_sim/constants.hpp"
 #include "fs/lustre_sim/messages/all.hpp"
 
 #include <simgrid/s4u/Disk.hpp>
@@ -76,17 +77,9 @@ SimpleOst::IoStartResult SimpleOst::startIo(const core::Message& request,
   const auto* io_req = request.as<msg::IoRequest>();
   if (io_req == nullptr) {
     auto payload = std::make_unique<msg::RespIoDone>(
-        false, "", 0, "unsupported-request", used_bytes(), capacity_bytes(), 0,
+        false, "", 0, std::string(defaults::IO_STATUS_UNSUPPORTED_REQUEST),
+        used_bytes(), capacity_bytes(), 0,
         0);
-    result.immediate_response =
-        core::Message{request.id, name(), request.src, std::move(payload)};
-    return result;
-  }
-  if (!has_disk()) {
-    auto payload = std::make_unique<msg::RespIoDone>(
-        false, io_req->inode, 0, "missing-disk", used_bytes(),
-        capacity_bytes(), io_req->stripe_index, io_req->write_attempt_token,
-        0.0);
     result.immediate_response =
         core::Message{request.id, name(), request.src, std::move(payload)};
     return result;
@@ -100,7 +93,8 @@ SimpleOst::IoStartResult SimpleOst::startIo(const core::Message& request,
   if (io_req->op == msg::IoRequest::Operation::Write) {
     if (!acquireLock(io_req->inode, owner)) {
       auto payload = std::make_unique<msg::RespIoDone>(
-          false, io_req->inode, 0, "lock-busy", used_bytes(), capacity_bytes(),
+          false, io_req->inode, 0, std::string(defaults::IO_STATUS_LOCK_BUSY),
+          used_bytes(), capacity_bytes(),
           io_req->stripe_index, io_req->write_attempt_token, 0.0);
       result.immediate_response =
           core::Message{request.id, name(), request.src, std::move(payload)};
@@ -111,7 +105,8 @@ SimpleOst::IoStartResult SimpleOst::startIo(const core::Message& request,
                     &prepared.write_reservation)) {
       releaseLock(io_req->inode, owner);
       auto payload = std::make_unique<msg::RespIoDone>(
-          false, io_req->inode, 0, "capacity-exceeded", used_bytes(),
+          false, io_req->inode, 0,
+          std::string(defaults::IO_STATUS_CAPACITY_EXCEEDED), used_bytes(),
           capacity_bytes(), io_req->stripe_index, io_req->write_attempt_token,
           0.0);
       result.immediate_response =
@@ -161,13 +156,11 @@ core::Message SimpleOst::finishIo(PreparedIo&& prepared, double duration_seconds
 
   if (detail.empty()) {
     if (!success) {
-      detail = "io-failed";
+      detail = std::string(defaults::IO_STATUS_FAILED);
     } else if (prepared.request.op == msg::IoRequest::Operation::Read) {
-      detail = prepared.effective_size_bytes < prepared.request.size
-                   ? "short-read"
-                   : "io-read";
+      detail = std::string(defaults::IO_STATUS_READ);
     } else {
-      detail = "io-complete";
+      detail = std::string(defaults::IO_STATUS_COMPLETE);
     }
   }
 
@@ -184,6 +177,18 @@ core::Message SimpleOst::finishIo(PreparedIo&& prepared, double duration_seconds
       capacity_bytes(), prepared.request.stripe_index,
       prepared.request.write_attempt_token, duration_seconds);
   return {0, name(), "", std::move(payload)};
+}
+
+std::size_t SimpleOst::releaseInodeExtent(const std::string& inode)
+{
+  const auto it = local_extents_.find(inode);
+  if (it == local_extents_.end())
+    return 0;
+  const std::size_t reclaimed = it->second;
+  if (reclaimed > 0)
+    release(reclaimed);
+  local_extents_.erase(it);
+  return reclaimed;
 }
 
 bool SimpleOst::acquireLock(const std::string& inode, const std::string& owner)

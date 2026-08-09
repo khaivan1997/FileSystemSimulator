@@ -44,6 +44,8 @@ struct MetadataRequest : core::MessagePayload {
     return std::make_unique<MetadataRequest>(*this);
   }
 
+  std::string_view type_name() const override { return "MetadataRequest"; }
+
   std::string debug_string() const override {
     std::ostringstream oss;
     oss << "MetadataRequest{path=" << path << ", intent=" << to_string(intent)
@@ -66,6 +68,8 @@ struct MetadataResponse : core::MessagePayload {
     return std::make_unique<MetadataResponse>(*this);
   }
 
+  std::string_view type_name() const override { return "MetadataResponse"; }
+
   std::string debug_string() const override {
     std::ostringstream oss;
     oss << "MetadataResponse{inode=" << inode
@@ -85,6 +89,8 @@ struct ReqSwapLayout : core::MessagePayload {
   std::unique_ptr<MessagePayload> clone() const override {
     return std::make_unique<ReqSwapLayout>(*this);
   }
+
+  std::string_view type_name() const override { return "ReqSwapLayout"; }
 
   std::string debug_string() const override {
     std::ostringstream oss;
@@ -109,6 +115,8 @@ struct RespSwapLayout : core::MessagePayload {
   std::unique_ptr<MessagePayload> clone() const override {
     return std::make_unique<RespSwapLayout>(*this);
   }
+
+  std::string_view type_name() const override { return "RespSwapLayout"; }
 
   std::string debug_string() const override {
     std::ostringstream oss;
@@ -137,6 +145,8 @@ struct ReqReleaseLock : core::MessagePayload {
     return std::make_unique<ReqReleaseLock>(*this);
   }
 
+  std::string_view type_name() const override { return "ReqReleaseLock"; }
+
   std::string debug_string() const override {
     std::ostringstream oss;
     oss << "ReqReleaseLock{inode=" << inode << ", reason=" << reason
@@ -161,34 +171,11 @@ struct ReqRevokeMetadata : core::MessagePayload {
     return std::make_unique<ReqRevokeMetadata>(*this);
   }
 
+  std::string_view type_name() const override { return "ReqRevokeMetadata"; }
+
   std::string debug_string() const override {
     std::ostringstream oss;
     oss << "ReqRevokeMetadata{inode=" << inode << ", reason=" << reason
-        << ", write_attempt_token=" << write_attempt_token << '}';
-    return oss.str();
-  }
-};
-
-struct FileExtentUpdate : core::MessagePayload {
-  std::string inode;
-  std::string ost_name;
-  std::size_t total_bytes{0};
-  std::uint64_t write_attempt_token{0};
-
-  FileExtentUpdate(std::string inode_in, std::string ost_name_in,
-                   std::size_t bytes_in,
-                   std::uint64_t write_attempt_token_in = 0)
-      : inode(std::move(inode_in)), ost_name(std::move(ost_name_in)),
-        total_bytes(bytes_in), write_attempt_token(write_attempt_token_in) {}
-
-  std::unique_ptr<sim::core::MessagePayload> clone() const override {
-    return std::make_unique<FileExtentUpdate>(*this);
-  }
-
-  std::string debug_string() const override {
-    std::ostringstream oss;
-    oss << "FileExtentUpdate{inode=" << inode << ", ost=" << ost_name
-        << ", bytes=" << total_bytes
         << ", write_attempt_token=" << write_attempt_token << '}';
     return oss.str();
   }
@@ -209,6 +196,8 @@ struct LayoutFailure : core::MessagePayload {
   std::unique_ptr<MessagePayload> clone() const override {
     return std::make_unique<LayoutFailure>(*this);
   }
+
+  std::string_view type_name() const override { return "LayoutFailure"; }
 
   std::string debug_string() const override {
     std::ostringstream oss;
@@ -232,6 +221,8 @@ struct OstProblemReport : core::MessagePayload {
   std::unique_ptr<MessagePayload> clone() const override {
     return std::make_unique<OstProblemReport>(*this);
   }
+
+  std::string_view type_name() const override { return "OstProblemReport"; }
 
   std::string debug_string() const override {
     std::ostringstream oss;

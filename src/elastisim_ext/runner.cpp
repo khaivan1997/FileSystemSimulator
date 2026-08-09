@@ -85,7 +85,7 @@ int ElastiSimRunner::run(int argc, char *argv[]) {
   }
 
   if (lustre_enabled)
-    fs_simulator_->registerActors(engine, false);
+    fs_simulator_->registerActors(engine);
   if (argc < 2 || argv[1] == nullptr || *argv[1] == '\0') {
     std::cerr << "[WARN] Missing ElastiSim config argument; running Lustre-only "
                  "on integrated platform\n";

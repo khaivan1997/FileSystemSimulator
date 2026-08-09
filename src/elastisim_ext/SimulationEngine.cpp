@@ -141,13 +141,18 @@ void SimulationEngine::operator()() {
   // finalization
   XBT_INFO("Send finalization");
   {
-    const std::string mgs_mailbox(sim::fs::lustre_sim::defaults::MGS_MAILBOX);
+    // Route the Lustre teardown through the integration worker actor. The
+    // worker finalizes any in-flight sessions, then forwards msg::Shutdown to
+    // the MGS, which fans out to every OSS and the MDS. This gives a single
+    // shutdown origin and also stops the worker's own message loop.
+    const std::string worker_mailbox(
+        sim::fs::lustre_sim::defaults::CLIENT_WORKER_MAILBOX);
     auto payload = std::make_unique<sim::fs::lustre_sim::msg::Shutdown>();
-    auto *shutdown = new sim::core::Message(0, "SimulationEngine", mgs_mailbox,
-                                            std::move(payload));
-    s4u_Mailbox::by_name(mgs_mailbox)->put_init(shutdown, 0)->detach();
+    auto *shutdown = new sim::core::Message(0, "SimulationEngine",
+                                            worker_mailbox, std::move(payload));
+    s4u_Mailbox::by_name(worker_mailbox)->put_init(shutdown, 0)->detach();
     SIM_LOG_INFO("SimulationEngine", "sent Lustre shutdown signal to %s",
-                 mgs_mailbox.c_str());
+                 worker_mailbox.c_str());
   }
   mailboxScheduler->put(new SchedMsg(SCHEDULER_FINALIZE), 0);
 

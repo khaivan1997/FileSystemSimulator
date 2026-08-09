@@ -77,6 +77,7 @@ struct Shutdown : sim::core::MessagePayload {
     return std::make_unique<Shutdown>(*this);
   }
 
+  std::string_view type_name() const override { return "Shutdown"; }
   std::string debug_string() const override { return "Shutdown{}"; }
 };
 

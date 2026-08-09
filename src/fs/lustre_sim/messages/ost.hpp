@@ -17,6 +17,8 @@ struct OstTableRequest : public sim::core::MessagePayload {
     return std::make_unique<OstTableRequest>(*this);
   }
 
+  std::string_view type_name() const override { return "OstTableRequest"; }
+
   std::string debug_string() const override { return "OstTableRequest{}"; }
 };
 
@@ -29,6 +31,8 @@ struct OstTableResponse : public sim::core::MessagePayload {
   {
     return std::make_unique<OstTableResponse>(*this);
   }
+
+  std::string_view type_name() const override { return "OstTableResponse"; }
 
   std::string debug_string() const override
   {
@@ -62,6 +66,8 @@ struct OssStatusUpdate : public sim::core::MessagePayload {
   {
     return std::make_unique<OssStatusUpdate>(*this);
   }
+
+  std::string_view type_name() const override { return "OssStatusUpdate"; }
 
   std::string debug_string() const override
   {

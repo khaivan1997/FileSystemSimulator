@@ -43,6 +43,8 @@ struct IoRequest : public sim::core::MessagePayload {
     return std::make_unique<IoRequest>(*this);
   }
 
+  std::string_view type_name() const override { return "IoRequest"; }
+
   std::string debug_string() const override {
     std::ostringstream oss;
     oss << "IoRequest{inode=" << inode << ", size=" << size
@@ -87,6 +89,8 @@ struct RespIoDone : public sim::core::MessagePayload {
     return std::make_unique<RespIoDone>(*this);
   }
 
+  std::string_view type_name() const override { return "RespIoDone"; }
+
   std::string debug_string() const override {
     std::ostringstream oss;
     oss << "RespIoDone{success=" << std::boolalpha << success
@@ -102,6 +106,32 @@ struct RespIoDone : public sim::core::MessagePayload {
   }
 
   std::size_t payload_size_bytes() const override { return bytes_transferred; }
+};
+
+struct ReqReclaimInode : public sim::core::MessagePayload {
+  std::string inode;
+  std::string ost_name;
+  std::string reason;
+
+  ReqReclaimInode(std::string inode_in, std::string ost_name_in,
+                  std::string reason_in = {})
+      : inode(std::move(inode_in)), ost_name(std::move(ost_name_in)),
+        reason(std::move(reason_in)) {}
+
+  std::unique_ptr<sim::core::MessagePayload> clone() const override {
+    return std::make_unique<ReqReclaimInode>(*this);
+  }
+
+  std::string_view type_name() const override { return "ReqReclaimInode"; }
+
+  std::string debug_string() const override {
+    std::ostringstream oss;
+    oss << "ReqReclaimInode{inode=" << inode << ", ost=" << ost_name;
+    if (!reason.empty())
+      oss << ", reason=" << reason;
+    oss << '}';
+    return oss.str();
+  }
 };
 
 } // namespace sim::fs::lustre_sim::msg

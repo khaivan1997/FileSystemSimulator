@@ -5,6 +5,7 @@
 #include "fs/lustre_sim/constants.hpp"
 #include "fs/lustre_sim/messages/all.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <optional>
@@ -53,10 +54,20 @@ private:
   void respondToMetadataRequest(std::uint64_t id, const std::string &dst,
                                 const msg::MetadataRequest &request,
                                 const std::string &inode);
+  std::size_t sumLayoutBytes(const msg::FileLayout &layout) const;
+  void normalizeLayoutOffsets(msg::FileLayout &layout) const;
+  msg::FileLayout buildLayoutFromRecord(const sim::core::FileRecord &record,
+                                        const std::string &inode) const;
+  void truncateLayoutTo(msg::FileLayout &layout, std::size_t target_bytes) const;
+  msg::FileLayout generateLayoutForDesired(std::size_t desired_total,
+                                           std::size_t preferred_oss_count) const;
   void enqueueMetadataRequest(MdsActorPendingMetadata request);
   void processMetadataRequest(MdsActorPendingMetadata request);
   void drainPendingMetadataRequests();
   std::string deriveInode(const msg::MetadataRequest &request) const;
+  void reclaimShadowExtents(std::uint64_t id, const std::string &inode,
+                            const std::string &owner,
+                            const std::string &reason);
   void releaseLock(const std::string &inode, const std::string &owner);
 
   void requestOstTable();

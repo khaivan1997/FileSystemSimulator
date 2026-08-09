@@ -9,7 +9,6 @@
 
 #include "core/simulation/message.hpp"
 #include "core/simulation/logging.hpp"
-#include "fs/lustre_sim/clients/auto_client.hpp"
 #include "fs/lustre_sim/clients/auto_simulated_client.hpp"
 #include "fs/lustre_sim/messages/io.hpp"
 
@@ -68,7 +67,6 @@ build_session_config(const sim::integration::ElastiSimIoDescriptor &descriptor,
       return "migrate";
     return "read";
   };
-  session_config.mgs_mailbox = config.mgs_mailbox;
   session_config.mds_mailbox = config.mds_mailbox;
   session_config.desired_file_bytes = descriptor.bytes;
   session_config.preferred_oss_count = descriptor.preferred_oss_count;
@@ -88,7 +86,7 @@ build_session_config(const sim::integration::ElastiSimIoDescriptor &descriptor,
     session_config.io_mode = sim::fs::lustre_sim::ClientIoMode::Read;
   }
   session_config.session_timeout_seconds =
-      sim::fs::lustre_sim::AutoClient::kDefaultSessionTimeoutSeconds;
+      sim::fs::lustre_sim::kDefaultSessionTimeoutSeconds;
   session_config.session_target = 1;
   session_config.job_id = descriptor.job_id; // Propagate job_id for jobstats
   SIM_LOG_DEBUG("ElastiSimClient",
@@ -101,20 +99,13 @@ build_session_config(const sim::integration::ElastiSimIoDescriptor &descriptor,
 
 struct WorkerRequest : public sim::core::MessagePayload {
   sim::integration::ElastiSimIoDescriptor descriptor;
-  sim::integration::ElastiSimClientConfig config;
   std::string completion_mailbox;
 
   std::unique_ptr<sim::core::MessagePayload> clone() const override {
     return std::make_unique<WorkerRequest>(*this);
   }
-};
 
-struct WorkerShutdownRequest : public sim::core::MessagePayload {
-  sim::integration::ElastiSimClientConfig config;
-
-  std::unique_ptr<sim::core::MessagePayload> clone() const override {
-    return std::make_unique<WorkerShutdownRequest>(*this);
-  }
+  std::string_view type_name() const override { return "WorkerRequest"; }
 };
 
 } // namespace
@@ -143,10 +134,10 @@ public:
           activity = true;
           std::unique_ptr<sim::core::Message> msg(raw);
           if (auto *request = msg->as<WorkerRequest>()) {
-            startSession(msg->id, request->descriptor, request->config,
+            startSession(msg->id, request->descriptor,
                          request->completion_mailbox);
-          } else if (auto *shutdown = msg->as<WorkerShutdownRequest>()) {
-            handleShutdown(*shutdown);
+          } else if (msg->as<sim::fs::lustre_sim::msg::Shutdown>()) {
+            handleShutdown();
             continue;
           } else {
             dispatchResponse(*msg);
@@ -209,11 +200,10 @@ private:
   }
 
   void startSession(std::uint64_t id, const ElastiSimIoDescriptor &descriptor,
-                    const ElastiSimClientConfig &config,
                     const std::string &completion_mailbox) {
     if (sessions_.count(id) != 0)
       return;
-    auto session_config = build_session_config(descriptor, config);
+    auto session_config = build_session_config(descriptor, owner_.config());
     auto session = std::make_unique<sim::fs::lustre_sim::AutoSimulatedClient>(
         id, session_config, name(), session_config.mds_mailbox,
         descriptor.inode);
@@ -293,10 +283,10 @@ private:
     sessions_.erase(it);
   }
 
-  void handleShutdown(const WorkerShutdownRequest &request) {
+  void handleShutdown() {
     SIM_LOG_INFO(name(), "received worker shutdown request");
     finalizeInflightSessions();
-    forwardShutdown(request.config);
+    forwardShutdown();
     stop();
   }
 
@@ -315,19 +305,18 @@ private:
     sessions_.clear();
   }
 
-  void forwardShutdown(const ElastiSimClientConfig &config) {
-    auto send_shutdown = [&](const std::string &dst) {
-      if (dst.empty())
-        return;
-      auto payload = std::make_unique<sim::fs::lustre_sim::msg::Shutdown>();
-      sim::core::Message message{0, name(), dst, std::move(payload)};
-      send_message_from(name(), dst, message);
-      SIM_LOG_INFO(name(), "-> %s Shutdown{}", dst.c_str());
-    };
-
-    send_shutdown(config.mds_mailbox);
-    if (config.mgs_mailbox != config.mds_mailbox)
-      send_shutdown(config.mgs_mailbox);
+  void forwardShutdown() {
+    // The MGS fans the shutdown out to every OSS and to the MDS
+    // (broadcast_mailbox), so cascading through it alone tears down the whole
+    // Lustre subsystem. Mailboxes are read from the owning client's config.
+    const std::string mgs_mailbox = owner_.config().mgs_mailbox;
+    if (mgs_mailbox.empty())
+      return;
+    auto payload = std::make_unique<sim::fs::lustre_sim::msg::Shutdown>();
+    sim::core::Message message{0, name(), mgs_mailbox, std::move(payload)};
+    send_message_from(name(), mgs_mailbox, message);
+    SIM_LOG_INFO(name(), "-> %s Shutdown{} (cascade via MGS)",
+                 mgs_mailbox.c_str());
   }
 };
 
@@ -368,27 +357,6 @@ void ElastiSimClient::startWorker(const std::string &preferred_host) {
     }
   }
   ensureWorker(host);
-}
-
-void ElastiSimClient::shutdown() {
-  ElastiSimClientConfig current_config;
-  bool worker_running = false;
-  {
-    std::lock_guard lock(mutex_);
-    if (!initialized_)
-      return;
-    current_config = config_;
-    worker_running = worker_running_;
-  }
-  if (!worker_running)
-    return;
-
-  auto payload = std::make_unique<WorkerShutdownRequest>();
-  payload->config = std::move(current_config);
-  sim::core::Message message{0, "", worker_actor_name_, std::move(payload)};
-  send_message_from("ElastiSimClient", worker_actor_name_, message);
-  SIM_LOG_INFO("ElastiSimClient", "requested shutdown for worker=%s",
-               worker_actor_name_.c_str());
 }
 
 void ElastiSimClient::ensureWorker(simgrid::s4u::Host *host) {
@@ -499,23 +467,13 @@ std::vector<ElastiSimRequestRecord> ElastiSimClient::inflight() const {
   return pending;
 }
 
-std::string
-ElastiSimClient::ensureLocalMailbox(std::uint64_t request_id,
-                                    const std::string &node_name) const {
-  if (!node_name.empty())
-    return "ElastiSimClient@" + node_name + "#" + std::to_string(request_id);
-  return "ElastiSimClient#" + std::to_string(request_id);
-}
-
 LustreRequestHandle ElastiSimClient::performIoAsync(
     const ElastiSimIoDescriptor &descriptor,
     std::function<void(const ElastiSimRequestRecord &)> on_complete) {
-  ElastiSimClientConfig current_config;
   {
     std::lock_guard lock(mutex_);
     if (!initialized_)
       throw std::runtime_error("ElastiSimClient not initialized");
-    current_config = config_;
   }
 
   const auto handle = beginRequest(descriptor);
@@ -542,7 +500,6 @@ LustreRequestHandle ElastiSimClient::performIoAsync(
   }
   auto payload = std::make_unique<WorkerRequest>();
   payload->descriptor = descriptor;
-  payload->config = current_config;
   payload->completion_mailbox = mailbox;
   sim::core::Message message{handle.id, "", worker_actor_name_,
                              std::move(payload)};

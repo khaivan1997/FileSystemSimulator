@@ -96,11 +96,6 @@ bool MyDatabase::swapLayouts(const std::string &inode1,
 }
 
 void MyDatabase::beginTxn(const std::string &inode, const std::string &owner,
-                          const FileRecord &record) {
-  beginTxn(inode, owner, record, 0);
-}
-
-void MyDatabase::beginTxn(const std::string &inode, const std::string &owner,
                           const FileRecord &record,
                           std::uint64_t write_attempt_token) {
   std::unique_lock<std::shared_mutex> lock(mutex_);
