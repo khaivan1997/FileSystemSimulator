@@ -59,15 +59,10 @@ private:
                         const msg::ReqSwapLayout &payload);
   void handleShutdown(const core::Message &msg);
   void respondToMetadataRequest(std::uint64_t id, const std::string &dst,
-                                const msg::MetadataRequest &request);
-  void respondToMetadataRequest(std::uint64_t id, const std::string &dst,
                                 const msg::MetadataRequest &request,
                                 const std::string &inode);
-  std::size_t sumLayoutBytes(const msg::FileLayout &layout) const;
-  void normalizeLayoutOffsets(msg::FileLayout &layout) const;
   msg::FileLayout buildLayoutFromRecord(const sim::core::FileRecord &record,
                                         const std::string &inode) const;
-  void truncateLayoutTo(msg::FileLayout &layout, std::size_t target_bytes) const;
   msg::FileLayout generateLayoutForDesired(std::size_t desired_total,
                                            std::size_t preferred_oss_count) const;
   void enqueueMetadataRequest(MdsActorPendingMetadata request);

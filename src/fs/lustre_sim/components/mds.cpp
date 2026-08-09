@@ -27,6 +27,32 @@ std::string makeOwnerKey(const std::string &src, std::uint64_t session_id) {
 inline constexpr std::string_view MIGRATION_SHADOW_CLEANUP_REASON =
     "migrate-shadow-cleanup";
 
+std::size_t sumLayoutBytes(const msg::FileLayout &layout) {
+  std::size_t total = 0;
+  for (const auto &stripe : layout.stripes)
+    total += stripe.extent_bytes;
+  return total;
+}
+
+
+
+const msg::OstEntry *findOstEntry(const std::vector<msg::OstEntry> &table,
+                                  std::string_view ost_name) {
+  for (const auto &entry : table) {
+    if (entry.name == ost_name)
+      return &entry;
+  }
+  return nullptr;
+}
+
+std::optional<std::string>
+resolveOssForOst(const std::vector<msg::OstEntry> &table,
+                 std::string_view ost_name) {
+  if (const auto *entry = findOstEntry(table, ost_name))
+    return entry->oss_mailbox;
+  return std::nullopt;
+}
+
 } // namespace
 
 MdsActor::MdsActor(std::string name, simgrid::s4u::Host *host, MdsParams params)
@@ -207,35 +233,12 @@ void MdsActor::requestOstTable() {
                params_.mgs_mailbox.c_str(), request.id);
 }
 
-void MdsActor::respondToMetadataRequest(
-    std::uint64_t id, const std::string &dst,
-    const msg::MetadataRequest &request_payload) {
-  respondToMetadataRequest(id, dst, request_payload,
-                           deriveInode(request_payload));
-}
-
 void MdsActor::ensureOstTableRequest() {
   if (!ost_table_state_.needsRefresh())
     return;
   if (params_.mgs_mailbox.empty())
     return;
   requestOstTable();
-}
-
-std::size_t MdsActor::sumLayoutBytes(const msg::FileLayout &layout) const {
-  std::size_t total = 0;
-  for (const auto &stripe : layout.stripes)
-    total += stripe.extent_bytes;
-  return total;
-}
-
-void MdsActor::normalizeLayoutOffsets(msg::FileLayout &layout) const {
-  std::size_t offset = 0;
-  for (std::size_t i = 0; i < layout.stripes.size(); ++i) {
-    layout.stripes[i].index = static_cast<int>(i);
-    layout.stripes[i].start_offset = offset;
-    offset += layout.stripes[i].extent_bytes;
-  }
 }
 
 msg::FileLayout
@@ -246,7 +249,7 @@ MdsActor::buildLayoutFromRecord(const sim::core::FileRecord &record,
   for (const auto &stripe_record : record.stripes) {
     std::string oss_mailbox;
     if (const auto resolved =
-            utils::resolve_oss_for_ost(cached_table_, stripe_record.ost_name);
+            resolveOssForOst(cached_table_, stripe_record.ost_name);
         resolved.has_value()) {
       oss_mailbox = *resolved;
     } else {
@@ -262,22 +265,6 @@ MdsActor::buildLayoutFromRecord(const sim::core::FileRecord &record,
     offset += stripe_record.stripe_size_bytes;
   }
   return layout;
-}
-
-void MdsActor::truncateLayoutTo(msg::FileLayout &layout,
-                                std::size_t target_bytes) const {
-  std::size_t consumed = 0;
-  for (auto &stripe : layout.stripes) {
-    if (consumed >= target_bytes) {
-      stripe.extent_bytes = 0;
-      continue;
-    }
-    const std::size_t keep =
-        std::min<std::size_t>(stripe.extent_bytes, target_bytes - consumed);
-    stripe.extent_bytes = keep;
-    consumed += keep;
-  }
-  normalizeLayoutOffsets(layout);
 }
 
 msg::FileLayout MdsActor::generateLayoutForDesired(
@@ -405,36 +392,30 @@ void MdsActor::respondToMetadataRequest(
 
   if (request_payload.write_lock && request_payload.desired_bytes > 0) {
     const std::size_t desired_total = request_payload.desired_bytes;
-    if (!layout.stripes.empty()) {
-      const std::size_t current_total = sumLayoutBytes(layout);
-      if (desired_total < current_total) {
-        // Lustre-like truncate: keep inode/layout mapping and shrink tail.
-        truncateLayoutTo(layout, desired_total);
-      } else if (desired_total > current_total ||
-                 request_payload.preferred_oss_count > 0) {
-        // For growth in this simulator, re-plan a full writable layout to match
-        // requested bytes. This avoids stale undersized layouts from MDT reuse.
-        layout = generateLayoutForDesired(desired_total,
-                                          request_payload.preferred_oss_count);
-      }
-    } else {
+    const bool has_existing_layout = !layout.stripes.empty();
+    if (!has_existing_layout) {
       layout = generateLayoutForDesired(desired_total,
                                         request_payload.preferred_oss_count);
-    }
-
-    const std::size_t planned_total = sumLayoutBytes(layout);
-    if (layout.stripes.empty() || planned_total < desired_total) {
-      if (layout.stripes.empty()) {
-        SIM_LOG_WARN(name(),
-                     "no writable stripe placement for path=%s (desired=%zu)",
-                     request_payload.path.c_str(), desired_total);
-      } else {
-        SIM_LOG_WARN(name(),
-                     "incomplete stripe placement for path=%s planned=%zu desired=%zu",
-                     request_payload.path.c_str(), planned_total, desired_total);
+      const std::size_t planned_total = sumLayoutBytes(layout);
+      if (layout.stripes.empty() || planned_total < desired_total) {
+        if (layout.stripes.empty()) {
+          SIM_LOG_WARN(name(),
+                       "no writable stripe placement for path=%s (desired=%zu)",
+                       request_payload.path.c_str(), desired_total);
+        } else {
+          SIM_LOG_WARN(name(),
+                       "incomplete stripe placement for path=%s planned=%zu desired=%zu",
+                       request_payload.path.c_str(), planned_total,
+                       desired_total);
+        }
+        // No retry path: return current (possibly partial/empty) layout and let
+        // client finish with immediate partial/failure semantics.
       }
-      // No retry path: return current (possibly partial/empty) layout and let
-      // client finish with immediate partial/failure semantics.
+    } else if (request_payload.preferred_oss_count > 0) {
+      SIM_LOG_INFO(name(),
+                   "ignoring preferred_oss_count=%zu for existing inode=%s; "
+                   "layout changes require explicit migrate flow",
+                   request_payload.preferred_oss_count, inode.c_str());
     }
   } else if (layout.stripes.empty()) {
     if (!request_payload.write_lock) {
@@ -600,8 +581,7 @@ void MdsActor::reclaimShadowExtents(std::uint64_t id, const std::string &inode,
     if (!reclaimed_osts.insert(stripe.ost_name).second)
       continue;
 
-    const auto oss_mailbox =
-        utils::resolve_oss_for_ost(cached_table_, stripe.ost_name);
+    const auto oss_mailbox = resolveOssForOst(cached_table_, stripe.ost_name);
     if (!oss_mailbox.has_value()) {
       SIM_LOG_WARN(name(),
                    "reclaim skipped inode=%s ost=%s: unresolved OSS mailbox",
