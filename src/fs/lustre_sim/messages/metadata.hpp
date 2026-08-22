@@ -22,22 +22,42 @@ inline const char *to_string(MetadataIntent intent) {
   return "unknown";
 }
 
+enum class MigrationStrategy : std::uint8_t { Normal, Hercules };
+
+inline const char* to_string(MigrationStrategy strategy) {
+  switch (strategy) {
+  case MigrationStrategy::Normal:
+    return "normal";
+  case MigrationStrategy::Hercules:
+    return "hercules";
+  }
+  return "unknown";
+}
+
 struct MetadataRequest : core::MessagePayload {
+  struct RequestedStripe {
+    std::string ost_name;
+    std::size_t extent_bytes{0};
+  };
+
   std::string path;
   MetadataIntent intent{MetadataIntent::Lookup};
   bool write_lock{true};
   std::size_t desired_bytes{0};
   std::size_t preferred_oss_count{0};
+  std::vector<RequestedStripe> requested_layout;
   std::uint64_t write_attempt_token{0};
   std::string job_id; // For jobstats tracking
 
   MetadataRequest(std::string path_in, MetadataIntent intent_in,
                   bool write_lock_in = true, std::size_t desired_bytes_in = 0,
                   std::size_t preferred_oss_count_in = 0,
+                  std::vector<RequestedStripe> requested_layout_in = {},
                   std::uint64_t write_attempt_token_in = 0)
       : path(std::move(path_in)), intent(intent_in), write_lock(write_lock_in),
         desired_bytes(desired_bytes_in),
         preferred_oss_count(preferred_oss_count_in),
+        requested_layout(std::move(requested_layout_in)),
         write_attempt_token(write_attempt_token_in) {}
 
   std::unique_ptr<MessagePayload> clone() const override {
@@ -52,6 +72,7 @@ struct MetadataRequest : core::MessagePayload {
         << ", write_lock=" << std::boolalpha << write_lock
         << ", desired=" << desired_bytes
         << ", preferred_oss_count=" << preferred_oss_count
+        << ", requested_layout=" << requested_layout.size()
         << ", write_attempt_token=" << write_attempt_token << '}';
     return oss.str();
   }
@@ -123,6 +144,62 @@ struct RespSwapLayout : core::MessagePayload {
     oss << "RespSwapLayout{success=" << std::boolalpha << success
         << ", inode_orig=" << inode_orig << ", inode_shadow=" << inode_shadow
         << ", detail=" << detail << '}';
+    return oss.str();
+  }
+};
+
+struct ReqMigrateLayout : core::MessagePayload {
+  std::string inode;
+  std::size_t preferred_oss_count{0};
+  std::size_t chunk_size_bytes{0};
+  MigrationStrategy strategy{MigrationStrategy::Normal};
+
+  ReqMigrateLayout(std::string inode_in, std::size_t preferred_oss_count_in,
+                   std::size_t chunk_size_bytes_in,
+                   MigrationStrategy strategy_in)
+      : inode(std::move(inode_in)), preferred_oss_count(preferred_oss_count_in),
+        chunk_size_bytes(chunk_size_bytes_in), strategy(strategy_in) {}
+
+  std::unique_ptr<MessagePayload> clone() const override {
+    return std::make_unique<ReqMigrateLayout>(*this);
+  }
+
+  std::string_view type_name() const override { return "ReqMigrateLayout"; }
+
+  std::string debug_string() const override {
+    std::ostringstream oss;
+    oss << "ReqMigrateLayout{inode=" << inode
+        << ", preferred_oss_count=" << preferred_oss_count
+        << ", chunk_size_bytes=" << chunk_size_bytes
+        << ", strategy=" << to_string(strategy) << '}';
+    return oss.str();
+  }
+};
+
+struct RespMigrateLayout : core::MessagePayload {
+  bool success{false};
+  std::string inode;
+  MigrationStrategy strategy{MigrationStrategy::Normal};
+  std::size_t bytes_moved{0};
+  std::string detail;
+
+  RespMigrateLayout(bool success_in, std::string inode_in,
+                    MigrationStrategy strategy_in, std::size_t bytes_moved_in,
+                    std::string detail_in = {})
+      : success(success_in), inode(std::move(inode_in)), strategy(strategy_in),
+        bytes_moved(bytes_moved_in), detail(std::move(detail_in)) {}
+
+  std::unique_ptr<MessagePayload> clone() const override {
+    return std::make_unique<RespMigrateLayout>(*this);
+  }
+
+  std::string_view type_name() const override { return "RespMigrateLayout"; }
+
+  std::string debug_string() const override {
+    std::ostringstream oss;
+    oss << "RespMigrateLayout{success=" << std::boolalpha << success
+        << ", inode=" << inode << ", strategy=" << to_string(strategy)
+        << ", bytes_moved=" << bytes_moved << ", detail=" << detail << '}';
     return oss.str();
   }
 };

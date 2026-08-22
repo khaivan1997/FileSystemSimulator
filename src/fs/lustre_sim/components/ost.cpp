@@ -191,6 +191,26 @@ std::size_t SimpleOst::releaseInodeExtent(const std::string& inode)
   return reclaimed;
 }
 
+bool SimpleOst::setInodeExtent(const std::string& inode, std::size_t extent_bytes)
+{
+  std::size_t previous = 0;
+  if (const auto it = local_extents_.find(inode); it != local_extents_.end())
+    previous = it->second;
+
+  if (extent_bytes > previous) {
+    if (!reserve(extent_bytes - previous))
+      return false;
+  } else if (previous > extent_bytes) {
+    release(previous - extent_bytes);
+  }
+
+  if (extent_bytes == 0)
+    local_extents_.erase(inode);
+  else
+    local_extents_[inode] = extent_bytes;
+  return true;
+}
+
 bool SimpleOst::acquireLock(const std::string& inode, const std::string& owner)
 {
   auto it = file_locks_.find(inode);

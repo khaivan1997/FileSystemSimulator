@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/simulation/actor_base.hpp"
+#include "fs/lustre_sim/components/hercules_migration.hpp"
 #include "fs/lustre_sim/components/ost.hpp"
 #include "fs/lustre_sim/constants.hpp"
 #include "fs/lustre_sim/messages/all.hpp"
@@ -10,6 +11,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace sim::fs::lustre_sim {
@@ -31,6 +33,8 @@ public:
   void run() override;
 
 private:
+  friend class HerculesTargetOssSession;
+
   struct PendingIo {
     PendingIo(std::uint64_t request_id_in, std::string reply_mailbox_in,
               SimpleOst* ost_in, SimpleOst::PreparedIo prepared_in)
@@ -45,6 +49,21 @@ private:
     SimpleOst::PreparedIo prepared;
   };
 
+  sim::storage::OstBase* resolveDisk(const std::string& ost_name);
+  std::string planKey(std::uint64_t migration_id, std::size_t plan_index) const;
+  void sendServerMigratePlanResponse(const std::string& mds_mailbox, bool success,
+                                     const std::string& inode,
+                                     std::uint64_t migration_id,
+                                     std::size_t target_plan_index,
+                                     std::size_t bytes_moved,
+                                     const std::string& detail);
+  bool handleShutdownMessage(const sim::core::Message& msg);
+  bool handleInodeReclaimRequest(const sim::core::Message& msg);
+  bool handleInodeExtentSetRequest(const sim::core::Message& msg);
+  bool handleServerMigratePlanRequest(const sim::core::Message& msg);
+  bool handleServerMigrateChunkRequest(const sim::core::Message& msg);
+  bool handleServerMigrateWriteRequest(const sim::core::Message& msg);
+  bool handleIoDataRequest(const sim::core::Message& msg);
   void handleRequest(const sim::core::Message& msg);
   void mountOst(std::unique_ptr<sim::storage::OstBase> disk);
   void pollPendingIo();
@@ -56,6 +75,8 @@ private:
 
   std::unordered_map<std::string, std::unique_ptr<sim::storage::OstBase>> disks_;
   std::unordered_map<std::string, double> ost_recovery_deadline_;
+  std::unordered_map<std::string, ActiveOssHerculesTargetPlan>
+      active_hercules_target_plans_;
   std::vector<PendingIo> pending_io_;
   OssParams params_;
   double next_status_update_time_{0.0};

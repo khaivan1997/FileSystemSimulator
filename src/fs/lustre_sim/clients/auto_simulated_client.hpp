@@ -19,7 +19,9 @@ public:
                       const AutoClientConfig& params,
                       std::string actor_name,
                       std::string mds_mailbox,
-                      std::string file_path_override = {});
+                      std::string file_path_override = {},
+                      msg::MigrationStrategy migration_strategy =
+                          msg::MigrationStrategy::Normal);
 
   std::uint64_t session_id() const { return session_id_; }
 
@@ -41,11 +43,6 @@ public:
   const std::string& finalReason() const { return final_reason_; }
 
 private:
-  struct StripeLocation {
-    std::size_t stripe_index{0};
-    std::size_t local_offset{0};
-  };
-
   enum class MigrationPhase {
     Disabled,
     AwaitSourceMetadata,
@@ -53,14 +50,22 @@ private:
     AwaitReadAck,
     AwaitWriteAck,
     AwaitSwapAck,
+    AwaitHerculesAck,
     Completed
+  };
+
+  struct MigrationStripeLocation {
+    std::size_t stripe_index{0};
+    std::size_t local_offset{0};
   };
 
   void enqueue(core::Message message);
   void requestMetadata(msg::MetadataIntent intent);
   void requestMetadataForPath(const std::string& path, bool write_lock,
                               std::size_t desired_bytes,
-                              std::size_t preferred_oss_count);
+                              std::size_t preferred_oss_count,
+                              std::vector<msg::MetadataRequest::RequestedStripe>
+                                  requested_layout = {});
   void requestIo();
   void dispatchStripe(std::size_t stripe_index);
   void releaseLock(const std::string& reason, bool success = true,
@@ -78,16 +83,25 @@ private:
   void sendRevokeRequestForInode(const std::string& inode,
                                  const std::string& reason);
   void handleTimeout();
-  std::size_t sumLayoutBytes(const msg::FileLayout& layout) const;
-  std::optional<StripeLocation> locateStripe(const msg::FileLayout& layout,
-                                             std::size_t global_offset) const;
+  void startMigration();
+  bool handleMigrationMetadataResponse(const msg::MetadataResponse& metadata);
+  bool handleMigrationIoDone(const msg::RespIoDone& io);
+  bool handleMigrationSwapResponse(const msg::RespSwapLayout& swap);
+  bool handleMigrationMigrateResponse(const msg::RespMigrateLayout& migration);
+  void abortMigration(const std::string& reason);
+  bool migrationCompleted() const { return migration_phase_ == MigrationPhase::Completed; }
+  std::size_t migrationSumLayoutBytes(const msg::FileLayout& layout) const;
+  std::optional<MigrationStripeLocation>
+  migrationLocateStripe(const msg::FileLayout& layout, std::size_t global_offset) const;
   void dispatchNextMigrationChunk();
-  void handleSourceMetadata(const msg::MetadataResponse& metadata);
-  void handleShadowMetadata(const msg::MetadataResponse& metadata);
+  void handleMigrationSourceMetadata(const msg::MetadataResponse& metadata);
+  void handleMigrationShadowMetadata(const msg::MetadataResponse& metadata);
   void handleMigrationReadAck(const msg::RespIoDone& io);
   void handleMigrationWriteAck(const msg::RespIoDone& io);
-  void handleSwapResponse(const msg::RespSwapLayout& swap);
+  void startHerculesMigration();
+  void startNormalMigration();
   void failMigration(const std::string& reason);
+  void completeMigrationSuccess(const std::string& reason);
 
   std::uint64_t session_id_;
   AutoClientConfig params_;
@@ -128,10 +142,12 @@ private:
   std::size_t migration_total_bytes_{0};
   std::size_t migration_copy_offset_{0};
   std::size_t migration_pending_chunk_bytes_{0};
-  std::size_t migration_pending_read_stripe_index_{0};
   std::size_t migration_pending_write_stripe_index_{0};
   bool migration_source_lock_held_{false};
   bool migration_shadow_lock_held_{false};
+
+  msg::MigrationStrategy migration_strategy_{
+      msg::MigrationStrategy::Normal};
 };
 
 } // namespace sim::fs::lustre_sim

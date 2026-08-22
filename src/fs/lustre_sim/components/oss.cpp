@@ -1,4 +1,5 @@
 #include "fs/lustre_sim/components/oss.hpp"
+#include "fs/lustre_sim/components/hercules_migration.hpp"
 
 #include "core/report/event_bus.hpp"
 #include "core/simulation/logging.hpp"
@@ -86,126 +87,212 @@ void OssActor::initializeMountedOsts() {
   }
 }
 
+sim::storage::OstBase* OssActor::resolveDisk(const std::string& ost_name) {
+  if (!ost_name.empty()) {
+    const auto it = disks_.find(ost_name);
+    if (it != disks_.end())
+      return it->second.get();
+    return nullptr;
+  }
+  if (disks_.size() == 1)
+    return disks_.begin()->second.get();
+  return nullptr;
+}
+
+std::string OssActor::planKey(std::uint64_t migration_id,
+                              std::size_t plan_index) const {
+  return std::to_string(migration_id) + "#" + std::to_string(plan_index);
+}
+
+void OssActor::sendServerMigratePlanResponse(
+    const std::string& mds_mailbox, bool success, const std::string& inode,
+    std::uint64_t migration_id, std::size_t target_plan_index,
+    std::size_t bytes_moved, const std::string& detail) {
+  auto payload = std::make_unique<msg::RespServerMigratePlan>(
+      success, inode, migration_id, target_plan_index, bytes_moved, detail);
+  core::Message response{0, name(), mds_mailbox, std::move(payload)};
+  sendAsync(mds_mailbox, response);
+}
+
+bool OssActor::handleShutdownMessage(const core::Message& msg) {
+  if (msg.as<msg::Shutdown>() == nullptr)
+    return false;
+
+  SIM_LOG_INFO(name(), "received shutdown from %s", msg.src.c_str());
+  sim::core::events::publish_annotation(name(), "Shutdown",
+                                        "initiated by " + msg.src);
+  stop();
+  return true;
+}
+
+bool OssActor::handleInodeReclaimRequest(const core::Message& msg) {
+  const auto* reclaim_req = msg.as<msg::ReqReclaimInode>();
+  if (reclaim_req == nullptr)
+    return false;
+
+  sim::storage::OstBase* disk = resolveDisk(reclaim_req->ost_name);
+  if (disk == nullptr) {
+    SIM_LOG_WARN(name(), "reclaim request for inode=%s ignored: unknown ost=%s",
+                 reclaim_req->inode.c_str(), reclaim_req->ost_name.c_str());
+    return true;
+  }
+  if (auto* simple_ost = dynamic_cast<SimpleOst*>(disk); simple_ost != nullptr) {
+    const std::size_t reclaimed = simple_ost->releaseInodeExtent(reclaim_req->inode);
+    SIM_LOG_INFO(name(),
+                 "reclaim inode=%s ost=%s reclaimed=%zu reason=%s used=%zu/%zu",
+                 reclaim_req->inode.c_str(), disk->name().c_str(), reclaimed,
+                 reclaim_req->reason.c_str(), disk->used_bytes(),
+                 disk->capacity_bytes());
+  } else {
+    SIM_LOG_WARN(name(),
+                 "reclaim request for inode=%s ignored: unsupported OST model %s",
+                 reclaim_req->inode.c_str(), disk->name().c_str());
+  }
+  return true;
+}
+
+bool OssActor::handleInodeExtentSetRequest(const core::Message& msg) {
+  const auto* set_extent = msg.as<msg::ReqSetInodeExtent>();
+  if (set_extent == nullptr)
+    return false;
+
+  auto send_set_extent_response = [&](bool success, const std::string& detail) {
+    if (set_extent->reply_mailbox.empty())
+      return;
+    auto payload = std::make_unique<msg::RespSetInodeExtent>(
+        success, set_extent->inode, set_extent->ost_name, set_extent->extent_bytes,
+        detail, set_extent->migration_id);
+    core::Message response{0, name(), set_extent->reply_mailbox,
+                           std::move(payload)};
+    sendAsync(set_extent->reply_mailbox, response);
+  };
+
+  sim::storage::OstBase* disk = resolveDisk(set_extent->ost_name);
+  if (disk == nullptr) {
+    SIM_LOG_WARN(name(), "set extent ignored inode=%s unknown ost=%s",
+                 set_extent->inode.c_str(), set_extent->ost_name.c_str());
+    send_set_extent_response(false, std::string(defaults::IO_STATUS_UNKNOWN_OST));
+    return true;
+  }
+  if (auto* simple_ost = dynamic_cast<SimpleOst*>(disk); simple_ost != nullptr) {
+    const bool ok =
+        simple_ost->setInodeExtent(set_extent->inode, set_extent->extent_bytes);
+    SIM_LOG_INFO(name(),
+                 "set extent inode=%s ost=%s bytes=%zu reason=%s success=%s used=%zu/%zu",
+                 set_extent->inode.c_str(), disk->name().c_str(),
+                 set_extent->extent_bytes, set_extent->reason.c_str(),
+                 ok ? "true" : "false", disk->used_bytes(),
+                 disk->capacity_bytes());
+    send_set_extent_response(ok, ok ? "ok" : std::string(defaults::IO_STATUS_CAPACITY_EXCEEDED));
+  } else {
+    SIM_LOG_WARN(name(), "set extent ignored inode=%s unsupported OST model %s",
+                 set_extent->inode.c_str(), disk->name().c_str());
+    send_set_extent_response(false, "unsupported-ost-model");
+  }
+  return true;
+}
+
+bool OssActor::handleServerMigrateChunkRequest(const core::Message& msg) {
+  const auto* migrate_req = msg.as<msg::ReqServerMigrateChunk>();
+  if (migrate_req == nullptr)
+    return false;
+  return HerculesTargetOssSession::handleChunkRequest(*this, msg, *migrate_req);
+}
+
+bool OssActor::handleServerMigrateWriteRequest(const core::Message& msg) {
+  const auto* migrate_write = msg.as<msg::ReqServerMigrateWrite>();
+  if (migrate_write == nullptr)
+    return false;
+  return HerculesTargetOssSession::handleWriteRequest(*this, msg, *migrate_write);
+}
+
+bool OssActor::handleServerMigratePlanRequest(const core::Message& msg) {
+  const auto* migrate_plan = msg.as<msg::ReqServerMigratePlan>();
+  if (migrate_plan == nullptr)
+    return false;
+  return HerculesTargetOssSession::handlePlanRequest(*this, msg, *migrate_plan);
+}
+
+bool OssActor::handleIoDataRequest(const core::Message& msg) {
+  const auto* io_req = msg.as<msg::IoRequest>();
+  if (io_req == nullptr)
+    return false;
+
+  sim::storage::OstBase* disk = resolveDisk(io_req->ost_name);
+  if (disk == nullptr || ost_recovery_deadline_.count(disk->name()) != 0) {
+    auto payload = std::make_unique<msg::RespIoDone>(
+        false, io_req->inode, 0,
+        disk == nullptr ? std::string(defaults::IO_STATUS_UNKNOWN_OST)
+                        : std::string(defaults::IO_STATUS_OST_DOWN),
+        disk ? disk->used_bytes() : 0, disk ? disk->capacity_bytes() : 0,
+        io_req->stripe_index, io_req->write_attempt_token, 0.0);
+    sim::core::Message response{msg.id, name(), msg.src, std::move(payload)};
+    send(msg.src, response);
+    SIM_LOG_WARN(name(), "could not service OST request ost=%s (down=%s)",
+                 io_req->ost_name.c_str(), (disk == nullptr ? "unknown" : "true"));
+    return true;
+  }
+
+  if (auto* simple_ost = dynamic_cast<SimpleOst*>(disk); simple_ost != nullptr) {
+    auto started = simple_ost->startIo(msg, msg.src);
+    if (started.immediate_response.has_value()) {
+      auto response = std::move(*started.immediate_response);
+      response.src = name();
+      response.dst = msg.src;
+      response.id = msg.id;
+      send(msg.src, response);
+      const auto response_desc =
+          response.payload ? response.payload->debug_string() : std::string("<null>");
+      SIM_LOG_INFO(name(), "-> %s id=%" PRIu64 " payload=%s", msg.src.c_str(),
+                   response.id, response_desc.c_str());
+    } else if (started.pending_io.has_value()) {
+      pending_io_.emplace_back(msg.id, msg.src, simple_ost,
+                               std::move(*started.pending_io));
+    } else {
+      auto payload = std::make_unique<msg::RespIoDone>(
+          false, io_req->inode, 0,
+          std::string(defaults::IO_STATUS_INTERNAL_STARTIO_EMPTY),
+          simple_ost->used_bytes(), simple_ost->capacity_bytes(),
+          io_req->stripe_index, io_req->write_attempt_token, 0.0);
+      sim::core::Message response{msg.id, name(), msg.src, std::move(payload)};
+      send(msg.src, response);
+      SIM_LOG_ERROR(name(),
+                    "startIo returned no immediate response and no pending I/O "
+                    "for id=%" PRIu64 " inode=%s",
+                    msg.id, io_req->inode.c_str());
+    }
+    return true;
+  }
+
+  auto response = disk->handle(msg);
+  response.src = name();
+  response.dst = msg.src;
+  response.id = msg.id;
+  send(msg.src, response);
+  const auto response_desc =
+      response.payload ? response.payload->debug_string() : std::string("<null>");
+  SIM_LOG_INFO(name(), "-> %s id=%" PRIu64 " payload=%s", msg.src.c_str(),
+               response.id, response_desc.c_str());
+  // Simulation simplification: do not push write-feedback extents from OSS to
+  // MDS. The write lifecycle is finalized only through client->MDS lock
+  // release/reporting.
+  return true;
+}
+
 void OssActor::handleRequest(const core::Message &msg) {
   const auto payload_desc =
       msg.payload ? msg.payload->debug_string() : std::string("<null>");
   SIM_LOG_INFO(name(), "received id=%" PRIu64 " from %s payload=%s", msg.id,
                msg.src.c_str(), payload_desc.c_str());
 
-  if (msg.as<msg::Shutdown>() != nullptr) {
-    SIM_LOG_INFO(name(), "received shutdown from %s", msg.src.c_str());
-    sim::core::events::publish_annotation(name(), "Shutdown",
-                                          "initiated by " + msg.src);
-    stop();
+  if (handleShutdownMessage(msg) || handleInodeReclaimRequest(msg) ||
+      handleInodeExtentSetRequest(msg) || handleServerMigratePlanRequest(msg) ||
+      handleServerMigrateChunkRequest(msg) || handleServerMigrateWriteRequest(msg) ||
+      handleIoDataRequest(msg))
     return;
-  }
 
-  if (const auto *reclaim_req = msg.as<msg::ReqReclaimInode>()) {
-    sim::storage::OstBase *disk = nullptr;
-    if (!reclaim_req->ost_name.empty()) {
-      const auto it = disks_.find(reclaim_req->ost_name);
-      if (it != disks_.end())
-        disk = it->second.get();
-    } else if (disks_.size() == 1) {
-      disk = disks_.begin()->second.get();
-    }
-    if (disk == nullptr) {
-      SIM_LOG_WARN(name(),
-                   "reclaim request for inode=%s ignored: unknown ost=%s",
-                   reclaim_req->inode.c_str(), reclaim_req->ost_name.c_str());
-      return;
-    }
-    if (auto *simple_ost = dynamic_cast<SimpleOst *>(disk); simple_ost != nullptr) {
-      const std::size_t reclaimed =
-          simple_ost->releaseInodeExtent(reclaim_req->inode);
-      SIM_LOG_INFO(name(),
-                   "reclaim inode=%s ost=%s reclaimed=%zu reason=%s used=%zu/%zu",
-                   reclaim_req->inode.c_str(), disk->name().c_str(), reclaimed,
-                   reclaim_req->reason.c_str(), disk->used_bytes(),
-                   disk->capacity_bytes());
-    } else {
-      SIM_LOG_WARN(name(),
-                   "reclaim request for inode=%s ignored: unsupported OST model %s",
-                   reclaim_req->inode.c_str(), disk->name().c_str());
-    }
-    return;
-  }
-
-  if (const auto *io_req = msg.as<msg::IoRequest>()) {
-    sim::storage::OstBase *disk = nullptr;
-    if (io_req != nullptr && !io_req->ost_name.empty()) {
-      auto it = disks_.find(io_req->ost_name);
-      if (it != disks_.end())
-        disk = it->second.get();
-    } else if (disks_.size() == 1) {
-      disk = disks_.begin()->second.get();
-    }
-
-    if (disk == nullptr || ost_recovery_deadline_.count(disk->name()) != 0) {
-      auto payload = std::make_unique<msg::RespIoDone>(
-          false, io_req ? io_req->inode : std::string{}, 0,
-          disk == nullptr ? std::string(defaults::IO_STATUS_UNKNOWN_OST)
-                          : std::string(defaults::IO_STATUS_OST_DOWN),
-          disk ? disk->used_bytes() : 0, disk ? disk->capacity_bytes() : 0,
-          io_req ? io_req->stripe_index : 0,
-          io_req ? io_req->write_attempt_token : 0, 0.0);
-      sim::core::Message response{msg.id, name(), msg.src, std::move(payload)};
-      send(msg.src, response);
-      SIM_LOG_WARN(name(), "could not service OST request ost=%s (down=%s)",
-                   (io_req ? io_req->ost_name.c_str() : "<null>"),
-                   (disk == nullptr ? "unknown" : "true"));
-      return;
-    }
-
-    if (auto* simple_ost = dynamic_cast<SimpleOst*>(disk); simple_ost != nullptr) {
-      auto started = simple_ost->startIo(msg, msg.src);
-      if (started.immediate_response.has_value()) {
-        auto response = std::move(*started.immediate_response);
-        response.src = name();
-        response.dst = msg.src;
-        response.id = msg.id;
-        send(msg.src, response);
-        const auto response_desc = response.payload
-                                       ? response.payload->debug_string()
-                                       : std::string("<null>");
-        SIM_LOG_INFO(name(), "-> %s id=%" PRIu64 " payload=%s",
-                     msg.src.c_str(), response.id, response_desc.c_str());
-      } else if (started.pending_io.has_value()) {
-        pending_io_.emplace_back(msg.id, msg.src, simple_ost,
-                                 std::move(*started.pending_io));
-      } else {
-        auto payload = std::make_unique<msg::RespIoDone>(
-            false, io_req->inode, 0,
-            std::string(defaults::IO_STATUS_INTERNAL_STARTIO_EMPTY),
-            simple_ost->used_bytes(), simple_ost->capacity_bytes(),
-            io_req->stripe_index, io_req->write_attempt_token, 0.0);
-        sim::core::Message response{msg.id, name(), msg.src, std::move(payload)};
-        send(msg.src, response);
-        SIM_LOG_ERROR(name(),
-                      "startIo returned no immediate response and no pending I/O "
-                      "for id=%" PRIu64 " inode=%s",
-                      msg.id, io_req->inode.c_str());
-      }
-      return;
-    }
-
-    auto response = disk->handle(msg);
-    response.src = name();
-    response.dst = msg.src;
-    response.id = msg.id;
-    send(msg.src, response);
-    const auto response_desc = response.payload
-                                   ? response.payload->debug_string()
-                                   : std::string("<null>");
-    SIM_LOG_INFO(name(), "-> %s id=%" PRIu64 " payload=%s", msg.src.c_str(),
-                 response.id, response_desc.c_str());
-    // Simulation simplification: do not push write-feedback extents from OSS to
-    // MDS. The write lifecycle is finalized only through client->MDS lock
-    // release/reporting.
-  } else {
-    SIM_LOG_WARN(name(), "unexpected payload from %s: %s", msg.src.c_str(),
-                 payload_desc.c_str());
-  }
+  SIM_LOG_WARN(name(), "unexpected payload from %s: %s", msg.src.c_str(),
+               payload_desc.c_str());
 }
 
 void OssActor::pollPendingIo() {

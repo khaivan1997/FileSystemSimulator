@@ -33,6 +33,10 @@ struct ElastiSimIoDescriptor {
   std::size_t preferred_oss_count{0};
   std::size_t migration_target_stripes{0};
   std::size_t migration_chunk_size_bytes{0};
+  std::vector<sim::fs::lustre_sim::msg::MetadataRequest::RequestedStripe>
+      requested_layout;
+  sim::fs::lustre_sim::msg::MigrationStrategy migration_strategy{
+      sim::fs::lustre_sim::msg::MigrationStrategy::Normal};
   std::string job_id;
   std::string node_name;
 };

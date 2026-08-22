@@ -18,3 +18,33 @@ several small example applications.
 ## Dependencies
 - SimGrid version 3.22 or better is required
 - cmake, g++ or clang++, libboost-dev
+
+## ElastiSim source
+CMake will clone ElastiSim into `external/elastisim` if it is missing (network access required).
+
+## Running integrated mode (ElastiSim + LustreSim)
+1. Build:
+   ```
+   cmake -S . -B build
+   cmake --build build -j 8
+   cmake -S . -B cmake-build-debug
+   cmake --build cmake-build-debug -j4
+   ```
+2. Start the scheduler (requires `elastisim-python` + `pyzmq`):
+   ```
+   python3 -m pip install pyzmq
+   PYTHONPATH=external/elastisim-python/src python3 external/elastisim-example/algorithm/algorithm.py
+   ```
+3. Run the simulator (from another terminal):
+   ```
+   ./build/FileSystemSimulator config/elastisim_config.json $mode --log=root.threshold:verbose
+   
+   Fileoutput clion
+   ./cmake-build-debug/FileSystemSimulator config/elastisim_config.json > output/runninglog 2>&1
+
+
+
+   ```
+
+Note: The simulator blocks on scheduling events until the scheduler connects to
+the `zmq_url` specified in `config/elastisim_config.json`.

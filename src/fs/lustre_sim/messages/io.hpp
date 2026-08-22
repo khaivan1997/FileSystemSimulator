@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace sim::fs::lustre_sim::msg {
 
@@ -130,6 +131,290 @@ struct ReqReclaimInode : public sim::core::MessagePayload {
     if (!reason.empty())
       oss << ", reason=" << reason;
     oss << '}';
+    return oss.str();
+  }
+};
+
+struct ReqSetInodeExtent : public sim::core::MessagePayload {
+  std::string inode;
+  std::string ost_name;
+  std::size_t extent_bytes{0};
+  std::string reason;
+  std::string reply_mailbox;
+  std::uint64_t migration_id{0};
+
+  ReqSetInodeExtent(std::string inode_in, std::string ost_name_in,
+                    std::size_t extent_bytes_in, std::string reason_in = {},
+                    std::string reply_mailbox_in = {},
+                    std::uint64_t migration_id_in = 0)
+      : inode(std::move(inode_in)), ost_name(std::move(ost_name_in)),
+        extent_bytes(extent_bytes_in), reason(std::move(reason_in)),
+        reply_mailbox(std::move(reply_mailbox_in)),
+        migration_id(migration_id_in) {}
+
+  std::unique_ptr<sim::core::MessagePayload> clone() const override {
+    return std::make_unique<ReqSetInodeExtent>(*this);
+  }
+
+  std::string_view type_name() const override { return "ReqSetInodeExtent"; }
+
+  std::string debug_string() const override {
+    std::ostringstream oss;
+    oss << "ReqSetInodeExtent{inode=" << inode << ", ost=" << ost_name
+        << ", bytes=" << extent_bytes;
+    if (!reason.empty())
+      oss << ", reason=" << reason;
+    if (!reply_mailbox.empty())
+      oss << ", reply_mailbox=" << reply_mailbox;
+    if (migration_id != 0)
+      oss << ", migration_id=" << migration_id;
+    oss << '}';
+    return oss.str();
+  }
+};
+
+struct RespSetInodeExtent : public sim::core::MessagePayload {
+  bool success{false};
+  std::string inode;
+  std::string ost_name;
+  std::size_t extent_bytes{0};
+  std::string detail;
+  std::uint64_t migration_id{0};
+
+  RespSetInodeExtent(bool success_in, std::string inode_in,
+                     std::string ost_name_in, std::size_t extent_bytes_in,
+                     std::string detail_in = {}, std::uint64_t migration_id_in = 0)
+      : success(success_in), inode(std::move(inode_in)),
+        ost_name(std::move(ost_name_in)), extent_bytes(extent_bytes_in),
+        detail(std::move(detail_in)), migration_id(migration_id_in) {}
+
+  std::unique_ptr<sim::core::MessagePayload> clone() const override {
+    return std::make_unique<RespSetInodeExtent>(*this);
+  }
+
+  std::string_view type_name() const override { return "RespSetInodeExtent"; }
+
+  std::string debug_string() const override {
+    std::ostringstream oss;
+    oss << "RespSetInodeExtent{success=" << std::boolalpha << success
+        << ", inode=" << inode << ", ost=" << ost_name
+        << ", bytes=" << extent_bytes << ", detail=" << detail;
+    if (migration_id != 0)
+      oss << ", migration_id=" << migration_id;
+    oss << '}';
+    return oss.str();
+  }
+};
+
+struct ReqServerMigrateChunk : public sim::core::MessagePayload {
+  std::string inode;
+  std::string source_ost;
+  std::string source_oss_mailbox;
+  std::string target_ost;
+  std::string target_oss_mailbox;
+  std::string mds_mailbox;
+  std::size_t source_offset{0};
+  std::size_t target_offset{0};
+  std::size_t bytes{0};
+  std::uint64_t migration_id{0};
+  std::size_t target_plan_index{0};
+  std::size_t chunk_index{0};
+
+  ReqServerMigrateChunk(std::string inode_in, std::string source_ost_in,
+                        std::string source_oss_mailbox_in,
+                        std::string target_ost_in,
+                        std::string target_oss_mailbox_in,
+                        std::string mds_mailbox_in, std::size_t source_offset_in,
+                        std::size_t target_offset_in, std::size_t bytes_in,
+                        std::uint64_t migration_id_in,
+                        std::size_t target_plan_index_in,
+                        std::size_t chunk_index_in)
+      : inode(std::move(inode_in)), source_ost(std::move(source_ost_in)),
+        source_oss_mailbox(std::move(source_oss_mailbox_in)),
+        target_ost(std::move(target_ost_in)),
+        target_oss_mailbox(std::move(target_oss_mailbox_in)),
+        mds_mailbox(std::move(mds_mailbox_in)), source_offset(source_offset_in),
+        target_offset(target_offset_in), bytes(bytes_in),
+        migration_id(migration_id_in), target_plan_index(target_plan_index_in),
+        chunk_index(chunk_index_in) {}
+
+  std::unique_ptr<sim::core::MessagePayload> clone() const override {
+    return std::make_unique<ReqServerMigrateChunk>(*this);
+  }
+
+  std::string_view type_name() const override { return "ReqServerMigrateChunk"; }
+
+  std::string debug_string() const override {
+    std::ostringstream oss;
+    oss << "ReqServerMigrateChunk{inode=" << inode << ", src_ost=" << source_ost
+        << ", src_oss=" << source_oss_mailbox << ", dst_ost=" << target_ost
+        << ", dst_oss=" << target_oss_mailbox
+        << ", bytes=" << bytes << ", migration_id=" << migration_id
+        << ", target_plan_index=" << target_plan_index
+        << ", chunk_index=" << chunk_index << '}';
+    return oss.str();
+  }
+};
+
+struct ReqServerMigrateWrite : public sim::core::MessagePayload {
+  std::string inode;
+  std::string source_ost;
+  std::string target_ost;
+  std::string mds_mailbox;
+  std::size_t target_offset{0};
+  std::size_t bytes{0};
+  std::uint64_t migration_id{0};
+  std::size_t target_plan_index{0};
+  std::size_t chunk_index{0};
+  bool source_read_success{true};
+  std::string detail;
+
+  ReqServerMigrateWrite(std::string inode_in, std::string source_ost_in,
+                        std::string target_ost_in, std::string mds_mailbox_in,
+                        std::size_t target_offset_in, std::size_t bytes_in,
+                        std::uint64_t migration_id_in,
+                        std::size_t target_plan_index_in,
+                        std::size_t chunk_index_in,
+                        bool source_read_success_in = true,
+                        std::string detail_in = {})
+      : inode(std::move(inode_in)), source_ost(std::move(source_ost_in)),
+        target_ost(std::move(target_ost_in)),
+        mds_mailbox(std::move(mds_mailbox_in)), target_offset(target_offset_in),
+        bytes(bytes_in), migration_id(migration_id_in),
+        target_plan_index(target_plan_index_in), chunk_index(chunk_index_in),
+        source_read_success(source_read_success_in),
+        detail(std::move(detail_in)) {}
+
+  std::unique_ptr<sim::core::MessagePayload> clone() const override {
+    return std::make_unique<ReqServerMigrateWrite>(*this);
+  }
+
+  std::string_view type_name() const override { return "ReqServerMigrateWrite"; }
+
+  std::string debug_string() const override {
+    std::ostringstream oss;
+    oss << "ReqServerMigrateWrite{inode=" << inode << ", src_ost=" << source_ost
+        << ", dst_ost=" << target_ost << ", bytes=" << bytes
+        << ", migration_id=" << migration_id
+        << ", target_plan_index=" << target_plan_index
+        << ", chunk_index=" << chunk_index
+        << ", source_read_success=" << std::boolalpha << source_read_success;
+    if (!detail.empty())
+      oss << ", detail=" << detail;
+    oss << '}';
+    return oss.str();
+  }
+
+  std::size_t payload_size_bytes() const override { return bytes; }
+};
+
+struct RespServerMigrateChunk : public sim::core::MessagePayload {
+  bool success{false};
+  std::string inode;
+  std::string source_ost;
+  std::string target_ost;
+  std::size_t bytes{0};
+  std::uint64_t migration_id{0};
+  std::size_t chunk_index{0};
+  std::string detail;
+
+  RespServerMigrateChunk(bool success_in, std::string inode_in,
+                         std::string source_ost_in, std::string target_ost_in,
+                         std::size_t bytes_in, std::uint64_t migration_id_in,
+                         std::size_t chunk_index_in, std::string detail_in = {})
+      : success(success_in), inode(std::move(inode_in)),
+        source_ost(std::move(source_ost_in)), target_ost(std::move(target_ost_in)),
+        bytes(bytes_in), migration_id(migration_id_in),
+        chunk_index(chunk_index_in), detail(std::move(detail_in)) {}
+
+  std::unique_ptr<sim::core::MessagePayload> clone() const override {
+    return std::make_unique<RespServerMigrateChunk>(*this);
+  }
+
+  std::string_view type_name() const override { return "RespServerMigrateChunk"; }
+
+  std::string debug_string() const override {
+    std::ostringstream oss;
+    oss << "RespServerMigrateChunk{success=" << std::boolalpha << success
+        << ", inode=" << inode << ", src_ost=" << source_ost
+        << ", dst_ost=" << target_ost << ", bytes=" << bytes
+        << ", migration_id=" << migration_id
+        << ", chunk_index=" << chunk_index << ", detail=" << detail << '}';
+    return oss.str();
+  }
+};
+
+struct ReqServerMigratePlan : public sim::core::MessagePayload {
+  struct Chunk {
+    std::string source_ost;
+    std::string source_oss_mailbox;
+    std::size_t source_offset{0};
+    std::string target_ost;
+    std::size_t target_offset{0};
+    std::size_t bytes{0};
+    std::size_t chunk_index{0};
+  };
+
+  std::string inode;
+  std::string target_oss_mailbox;
+  std::string mds_mailbox;
+  std::uint64_t migration_id{0};
+  std::size_t target_plan_index{0};
+  std::vector<Chunk> chunks;
+
+  ReqServerMigratePlan(std::string inode_in, std::string target_oss_mailbox_in,
+                       std::string mds_mailbox_in, std::uint64_t migration_id_in,
+                       std::size_t target_plan_index_in,
+                       std::vector<Chunk> chunks_in)
+      : inode(std::move(inode_in)),
+        target_oss_mailbox(std::move(target_oss_mailbox_in)),
+        mds_mailbox(std::move(mds_mailbox_in)), migration_id(migration_id_in),
+        target_plan_index(target_plan_index_in), chunks(std::move(chunks_in)) {}
+
+  std::unique_ptr<sim::core::MessagePayload> clone() const override {
+    return std::make_unique<ReqServerMigratePlan>(*this);
+  }
+
+  std::string_view type_name() const override { return "ReqServerMigratePlan"; }
+
+  std::string debug_string() const override {
+    std::ostringstream oss;
+    oss << "ReqServerMigratePlan{inode=" << inode
+        << ", target_oss=" << target_oss_mailbox << ", migration_id="
+        << migration_id << ", target_plan_index=" << target_plan_index
+        << ", chunks=" << chunks.size() << '}';
+    return oss.str();
+  }
+};
+
+struct RespServerMigratePlan : public sim::core::MessagePayload {
+  bool success{false};
+  std::string inode;
+  std::uint64_t migration_id{0};
+  std::size_t target_plan_index{0};
+  std::size_t bytes_moved{0};
+  std::string detail;
+
+  RespServerMigratePlan(bool success_in, std::string inode_in,
+                        std::uint64_t migration_id_in,
+                        std::size_t target_plan_index_in,
+                        std::size_t bytes_moved_in, std::string detail_in = {})
+      : success(success_in), inode(std::move(inode_in)),
+        migration_id(migration_id_in), target_plan_index(target_plan_index_in),
+        bytes_moved(bytes_moved_in), detail(std::move(detail_in)) {}
+
+  std::unique_ptr<sim::core::MessagePayload> clone() const override {
+    return std::make_unique<RespServerMigratePlan>(*this);
+  }
+
+  std::string_view type_name() const override { return "RespServerMigratePlan"; }
+
+  std::string debug_string() const override {
+    std::ostringstream oss;
+    oss << "RespServerMigratePlan{success=" << std::boolalpha << success
+        << ", inode=" << inode << ", migration_id=" << migration_id
+        << ", target_plan_index=" << target_plan_index
+        << ", bytes_moved=" << bytes_moved << ", detail=" << detail << '}';
     return oss.str();
   }
 };

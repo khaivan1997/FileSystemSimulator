@@ -6,6 +6,7 @@ endif()
 
 project(FileSystemSimulator LANGUAGES CXX) # TODO: give a real name to your project here
 
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 

@@ -60,6 +60,7 @@ public:
   core::Message finishIo(PreparedIo&& prepared, double duration_seconds,
                          bool success = true, std::string detail = {});
   std::size_t releaseInodeExtent(const std::string& inode);
+  bool setInodeExtent(const std::string& inode, std::size_t extent_bytes);
 
 private:
   bool acquireLock(const std::string &inode, const std::string &owner);

@@ -47,6 +47,9 @@ public:
       func(entry.first, entry.second);
     }
   }
+  // Unsafe for normal runtime write paths: this bypasses owner/lock/txn checks.
+  // Use only for controlled bootstrap/admin seeding (e.g., startup preload) where
+  // there is no concurrent client transaction context.
   void upsertFile(const std::string &inode, const FileRecord &record);
   void updateStripe(const std::string &inode, const std::string &ost_name,
                     std::size_t stripe_size_bytes);

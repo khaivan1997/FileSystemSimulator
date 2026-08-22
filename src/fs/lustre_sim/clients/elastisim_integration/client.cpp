@@ -75,6 +75,7 @@ build_session_config(const sim::integration::ElastiSimIoDescriptor &descriptor,
   session_config.migration_target_stripes = descriptor.migration_target_stripes;
   session_config.migration_chunk_size_bytes =
       descriptor.migration_chunk_size_bytes;
+  session_config.requested_layout = descriptor.requested_layout;
   if (descriptor.op == sim::integration::IoOperation::Write) {
     session_config.write_lock = true;
     session_config.io_mode = sim::fs::lustre_sim::ClientIoMode::Write;
@@ -90,10 +91,12 @@ build_session_config(const sim::integration::ElastiSimIoDescriptor &descriptor,
   session_config.session_target = 1;
   session_config.job_id = descriptor.job_id; // Propagate job_id for jobstats
   SIM_LOG_DEBUG("ElastiSimClient",
-                "build_session_config op=%s inode=%s bytes=%zu migration_target_stripes=%zu migration_chunk=%zu",
+                "build_session_config op=%s inode=%s bytes=%zu migration_target_stripes=%zu migration_chunk=%zu migration_strategy=%s",
                 op_to_string(descriptor.op), descriptor.inode.c_str(),
                 descriptor.bytes, descriptor.migration_target_stripes,
-                descriptor.migration_chunk_size_bytes);
+                descriptor.migration_chunk_size_bytes,
+                sim::fs::lustre_sim::msg::to_string(
+                    descriptor.migration_strategy));
   return session_config;
 }
 
@@ -206,7 +209,7 @@ private:
     auto session_config = build_session_config(descriptor, owner_.config());
     auto session = std::make_unique<sim::fs::lustre_sim::AutoSimulatedClient>(
         id, session_config, name(), session_config.mds_mailbox,
-        descriptor.inode);
+        descriptor.inode, descriptor.migration_strategy);
     SIM_LOG_INFO(name(),
                  "ElastiSimClientWorker startSession id=%" PRIu64
                  " op=%s inode=%s bytes=%zu preferred_oss_count=%zu migration_target_stripes=%zu mds=%s completion=%s",

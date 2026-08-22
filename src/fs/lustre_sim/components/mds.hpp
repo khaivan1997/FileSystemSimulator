@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -57,14 +58,21 @@ private:
                            const msg::LayoutFailure &failure);
   void handleSwapLayout(const core::Message &msg,
                         const msg::ReqSwapLayout &payload);
+  void handleMigrateLayout(const core::Message &msg,
+                           const msg::ReqMigrateLayout &payload);
+  void handleServerMigratePlanResponse(const core::Message &msg,
+                                       const msg::RespServerMigratePlan &payload);
   void handleShutdown(const core::Message &msg);
   void respondToMetadataRequest(std::uint64_t id, const std::string &dst,
                                 const msg::MetadataRequest &request,
                                 const std::string &inode);
   msg::FileLayout buildLayoutFromRecord(const sim::core::FileRecord &record,
                                         const std::string &inode) const;
+  msg::FileLayout buildLayoutFromRequested(
+      const std::vector<msg::MetadataRequest::RequestedStripe>& requested_layout) const;
   msg::FileLayout generateLayoutForDesired(std::size_t desired_total,
-                                           std::size_t preferred_oss_count) const;
+                                           std::size_t preferred_oss_count,
+                                           const std::vector<msg::MetadataRequest::RequestedStripe>& requested_layout = {}) const;
   void enqueueMetadataRequest(MdsActorPendingMetadata request);
   void processMetadataRequest(MdsActorPendingMetadata request);
   void drainPendingMetadataRequests();
@@ -73,6 +81,10 @@ private:
                             const std::string &owner,
                             const std::string &reason);
   void releaseLock(const std::string &inode, const std::string &owner);
+  bool startHerculesMigration(const core::Message &msg,
+                              const msg::ReqMigrateLayout &payload,
+                              const std::string &owner);
+  class HerculesMdsSession;
 
   void requestOstTable();
   void ensureOstTableRequest();
@@ -95,6 +107,9 @@ private:
   std::unordered_map<std::string, std::deque<MdsActorPendingMetadata>>
       inode_waitqueues_;
   std::deque<MdsActorPendingMetadata> pending_metadata_requests_;
+  std::uint64_t migration_counter_{0};
+  std::unordered_map<std::uint64_t, std::unique_ptr<HerculesMdsSession>>
+      active_hercules_migrations_;
 };
 
 } // namespace sim::fs::lustre_sim

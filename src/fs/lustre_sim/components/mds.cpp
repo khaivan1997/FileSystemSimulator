@@ -4,6 +4,7 @@
 #include "core/report/event_bus.hpp"
 #include "core/simulation/logging.hpp"
 #include "core/simulation/message.hpp"
+#include "fs/lustre_sim/components/hercules_migration.hpp"
 #include "fs/lustre_sim/utils/utils.hpp"
 
 #include <inttypes.h>
@@ -117,6 +118,16 @@ void MdsActor::handleMessage(const core::Message &msg) {
 
   if (auto *swap_req = msg.as<msg::ReqSwapLayout>()) {
     handleSwapLayout(msg, *swap_req);
+    return;
+  }
+
+  if (auto *migrate_req = msg.as<msg::ReqMigrateLayout>()) {
+    handleMigrateLayout(msg, *migrate_req);
+    return;
+  }
+
+  if (auto *plan_resp = msg.as<msg::RespServerMigratePlan>()) {
+    handleServerMigratePlanResponse(msg, *plan_resp);
     return;
   }
 
@@ -268,7 +279,11 @@ MdsActor::buildLayoutFromRecord(const sim::core::FileRecord &record,
 }
 
 msg::FileLayout MdsActor::generateLayoutForDesired(
-    std::size_t desired_total, std::size_t preferred_oss_count) const {
+    std::size_t desired_total, std::size_t preferred_oss_count,
+    const std::vector<msg::MetadataRequest::RequestedStripe>& requested_layout) const {
+  if (!requested_layout.empty())
+    return buildLayoutFromRequested(requested_layout);
+
   msg::FileLayout generated{};
   struct Candidate {
     const msg::OstEntry *entry{nullptr};
@@ -380,6 +395,28 @@ msg::FileLayout MdsActor::generateLayoutForDesired(
   return generated;
 }
 
+msg::FileLayout MdsActor::buildLayoutFromRequested(
+    const std::vector<msg::MetadataRequest::RequestedStripe>& requested_layout) const {
+  msg::FileLayout generated{};
+  std::size_t offset = 0;
+  for (const auto& requested : requested_layout) {
+    if (requested.ost_name.empty() || requested.extent_bytes == 0)
+      continue;
+    const auto oss_mailbox = resolveOssForOst(cached_table_, requested.ost_name);
+    if (!oss_mailbox.has_value()) {
+      SIM_LOG_WARN(name(), "requested layout contains unknown OST %s",
+                   requested.ost_name.c_str());
+      return {};
+    }
+    msg::FileLayout::Stripe stripe{
+        static_cast<int>(generated.stripes.size()), offset, requested.extent_bytes,
+        requested.ost_name, *oss_mailbox};
+    generated.stripes.push_back(std::move(stripe));
+    offset += requested.extent_bytes;
+  }
+  return generated;
+}
+
 void MdsActor::respondToMetadataRequest(
     std::uint64_t id, const std::string &dst,
     const msg::MetadataRequest &request_payload, const std::string &inode) {
@@ -395,7 +432,8 @@ void MdsActor::respondToMetadataRequest(
     const bool has_existing_layout = !layout.stripes.empty();
     if (!has_existing_layout) {
       layout = generateLayoutForDesired(desired_total,
-                                        request_payload.preferred_oss_count);
+                                        request_payload.preferred_oss_count,
+                                        request_payload.requested_layout);
       const std::size_t planned_total = sumLayoutBytes(layout);
       if (layout.stripes.empty() || planned_total < desired_total) {
         if (layout.stripes.empty()) {
@@ -744,6 +782,102 @@ void MdsActor::handleSwapLayout(const core::Message& msg,
                payload.inode_orig.c_str(), payload.inode_shadow.c_str(),
                owner.c_str());
   reply(true, "ok");
+}
+
+void MdsActor::handleMigrateLayout(const core::Message &msg,
+                                   const msg::ReqMigrateLayout &payload) {
+  auto reply = [&](bool success, const std::string &detail,
+                   std::size_t bytes_moved = 0) {
+    auto resp = std::make_unique<msg::RespMigrateLayout>(
+        success, payload.inode, payload.strategy, bytes_moved, detail);
+    core::Message response{msg.id, name(), msg.src, std::move(resp)};
+    sendAsync(msg.src, response);
+  };
+
+  if (payload.inode.empty()) {
+    reply(false, "invalid-inode");
+    return;
+  }
+  if (payload.strategy == msg::MigrationStrategy::Normal) {
+    reply(false, "normal-strategy-use-client-copy-swap");
+    return;
+  }
+
+  const std::string owner = makeOwnerKey(msg.src, msg.id);
+  if (!sim::core::MyDatabase::instance().ownsExclusiveLock(payload.inode, owner)) {
+    reply(false, "lock-not-held");
+    return;
+  }
+
+  if (!startHerculesMigration(msg, payload, owner))
+    return;
+}
+
+bool MdsActor::startHerculesMigration(const core::Message &msg,
+                                      const msg::ReqMigrateLayout &payload,
+                                      const std::string &owner) {
+  auto reply = [&](bool success, const std::string &detail,
+                   std::size_t bytes_moved = 0) {
+    auto resp = std::make_unique<msg::RespMigrateLayout>(
+        success, payload.inode, payload.strategy, bytes_moved, detail);
+    core::Message response{msg.id, name(), msg.src, std::move(resp)};
+    sendAsync(msg.src, response);
+  };
+
+  for (const auto &entry : active_hercules_migrations_) {
+    if (entry.second != nullptr && entry.second->inode() == payload.inode) {
+      reply(false, "migration-already-in-flight");
+      return false;
+    }
+  }
+
+  const auto source_opt =
+      sim::core::MyDatabase::instance().getStagedOrCommitted(payload.inode, owner);
+  if (!source_opt.has_value() || source_opt->stripes.empty()) {
+    reply(false, "missing-source-layout");
+    return false;
+  }
+  msg::FileLayout source_layout = buildLayoutFromRecord(*source_opt, payload.inode);
+  const std::size_t total_bytes = sumLayoutBytes(source_layout);
+  if (total_bytes == 0) {
+    reply(true, "ok", 0);
+    return true;
+  }
+
+  msg::FileLayout target_layout = generateLayoutForDesired(
+      total_bytes, payload.preferred_oss_count, {});
+  if (target_layout.stripes.empty() || sumLayoutBytes(target_layout) < total_bytes) {
+    reply(false, "target-layout-insufficient");
+    return false;
+  }
+
+  const std::uint64_t migration_id = ++migration_counter_;
+  auto session = std::make_unique<HerculesMdsSession>(
+      *this, migration_id, msg.id, msg.src, owner, payload.inode, payload.strategy,
+      std::move(source_layout), std::move(target_layout));
+
+  std::string detail;
+  if (!session->initialize(detail)) {
+    reply(false, detail.empty() ? "migration-init-failed" : detail);
+    return false;
+  }
+
+  active_hercules_migrations_[migration_id] = std::move(session);
+  active_hercules_migrations_[migration_id]->start();
+  if (active_hercules_migrations_[migration_id]->isCompleted())
+    active_hercules_migrations_.erase(migration_id);
+  return true;
+}
+
+void MdsActor::handleServerMigratePlanResponse(
+    const core::Message &msg, const msg::RespServerMigratePlan &payload) {
+  auto it = active_hercules_migrations_.find(payload.migration_id);
+  if (it == active_hercules_migrations_.end())
+    return;
+  if (it->second != nullptr)
+    it->second->onPlanAck(msg, payload);
+  if (it->second == nullptr || it->second->isCompleted())
+    active_hercules_migrations_.erase(it);
 }
 
 } // namespace sim::fs::lustre_sim
