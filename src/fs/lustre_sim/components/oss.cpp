@@ -73,6 +73,7 @@ void OssActor::run() {
       simgrid::s4u::this_actor::sleep_for(
           defaults::ACTOR_POLL_INTERVAL_SECONDS);
     }
+    cleanupCompletedHerculesPlans();
     reapPendingSends();
   }
 }
@@ -100,16 +101,22 @@ sim::storage::OstBase* OssActor::resolveDisk(const std::string& ost_name) {
 }
 
 std::string OssActor::planKey(std::uint64_t migration_id,
-                              std::size_t plan_index) const {
-  return std::to_string(migration_id) + "#" + std::to_string(plan_index);
+                              const std::string& inode) const {
+  return std::to_string(migration_id) + "#" + inode;
+}
+
+std::uint64_t OssActor::nextHerculesIoRequestId() {
+  if (next_hercules_io_request_id_ == 0)
+    ++next_hercules_io_request_id_;
+  return next_hercules_io_request_id_++;
 }
 
 void OssActor::sendServerMigratePlanResponse(
     const std::string& mds_mailbox, bool success, const std::string& inode,
-    std::uint64_t migration_id, std::size_t target_plan_index,
-    std::size_t bytes_moved, const std::string& detail) {
+    std::uint64_t migration_id, std::size_t bytes_moved,
+    const std::string& detail) {
   auto payload = std::make_unique<msg::RespServerMigratePlan>(
-      success, inode, migration_id, target_plan_index, bytes_moved, detail);
+      success, inode, migration_id, bytes_moved, detail);
   core::Message response{0, name(), mds_mailbox, std::move(payload)};
   sendAsync(mds_mailbox, response);
 }
@@ -192,25 +199,46 @@ bool OssActor::handleInodeExtentSetRequest(const core::Message& msg) {
   return true;
 }
 
-bool OssActor::handleServerMigrateChunkRequest(const core::Message& msg) {
-  const auto* migrate_req = msg.as<msg::ReqServerMigrateChunk>();
-  if (migrate_req == nullptr)
-    return false;
-  return HerculesTargetOssSession::handleChunkRequest(*this, msg, *migrate_req);
-}
-
-bool OssActor::handleServerMigrateWriteRequest(const core::Message& msg) {
-  const auto* migrate_write = msg.as<msg::ReqServerMigrateWrite>();
-  if (migrate_write == nullptr)
-    return false;
-  return HerculesTargetOssSession::handleWriteRequest(*this, msg, *migrate_write);
+bool OssActor::handleServerMigrateResponse(const core::Message& msg) {
+  for (auto it = active_hercules_target_plans_.begin();
+       it != active_hercules_target_plans_.end();) {
+    if (it->second.run(*this, msg)) {
+      return true;
+    }
+    ++it;
+  }
+  return false;
 }
 
 bool OssActor::handleServerMigratePlanRequest(const core::Message& msg) {
   const auto* migrate_plan = msg.as<msg::ReqServerMigratePlan>();
   if (migrate_plan == nullptr)
     return false;
-  return HerculesTargetOssSession::handlePlanRequest(*this, msg, *migrate_plan);
+  const std::string plan_key = planKey(migrate_plan->migration_id, migrate_plan->inode);
+  if (active_hercules_target_plans_.count(plan_key) != 0) {
+    sendServerMigratePlanResponse(migrate_plan->mds_mailbox, false, migrate_plan->inode,
+                                  migrate_plan->migration_id, 0,
+                                  "plan-already-active");
+    return true;
+  }
+
+  auto [it, inserted] =
+      active_hercules_target_plans_.emplace(plan_key, HerculesTargetOssSession{});
+  if (!inserted)
+    return true;
+  it->second.handlePlanRequest(*this, *migrate_plan);
+  return true;
+}
+
+void OssActor::cleanupCompletedHerculesPlans() {
+  for (auto it = active_hercules_target_plans_.begin();
+       it != active_hercules_target_plans_.end();) {
+    if (it->second.isCompleted()) {
+      it = active_hercules_target_plans_.erase(it);
+    } else {
+      ++it;
+    }
+  }
 }
 
 bool OssActor::handleIoDataRequest(const core::Message& msg) {
@@ -287,7 +315,7 @@ void OssActor::handleRequest(const core::Message &msg) {
 
   if (handleShutdownMessage(msg) || handleInodeReclaimRequest(msg) ||
       handleInodeExtentSetRequest(msg) || handleServerMigratePlanRequest(msg) ||
-      handleServerMigrateChunkRequest(msg) || handleServerMigrateWriteRequest(msg) ||
+      handleServerMigrateResponse(msg) ||
       handleIoDataRequest(msg))
     return;
 

@@ -14,31 +14,47 @@ namespace sim::fs::lustre_sim {
 
 class OssActor;
 
-struct ActiveOssHerculesTargetPlan {
-  enum class Phase { AwaitChunkWrites, Completed };
-
-  std::string inode;
-  std::string mds_mailbox;
-  std::size_t target_plan_index{0};
-  std::size_t expected_chunks{0};
-  std::size_t completed_chunks{0};
-  std::size_t bytes_moved{0};
-  bool failed{false};
-  std::string failure_detail;
-  Phase phase{Phase::AwaitChunkWrites};
-  std::unordered_map<std::size_t, std::string> source_oss_by_chunk_index;
-  std::unordered_set<std::size_t> expected_chunk_indices;
-  std::unordered_set<std::size_t> completed_chunk_indices;
-};
-
 class HerculesTargetOssSession {
 public:
-  static bool handlePlanRequest(OssActor& oss, const core::Message& msg,
-                                const msg::ReqServerMigratePlan& migrate_req);
-  static bool handleChunkRequest(OssActor& oss, const core::Message& msg,
-                                 const msg::ReqServerMigrateChunk& migrate_req);
-  static bool handleWriteRequest(OssActor& oss, const core::Message& msg,
-                                 const msg::ReqServerMigrateWrite& migrate_write);
+  HerculesTargetOssSession() = default;
+
+  void handlePlanRequest(OssActor& oss, const msg::ReqServerMigratePlan& migrate_req);
+  bool run(OssActor& oss, const core::Message& msg);
+  // Target-side writes are started asynchronously on the same OSS and complete
+  // as self-addressed RespIoDone mailbox events (event-loop hop, no inter-host
+  // network transfer). This handler consumes those completions.
+  bool isCompleted() const { return phase_ == Phase::Completed; }
+
+private:
+  struct PendingRead {
+    std::size_t chunk_index{0};
+  };
+  struct PendingWrite {
+    std::size_t stripe_index{0};
+    std::size_t bytes{0};
+  };
+  enum class Phase { AwaitReadResponses, AwaitWriteResponses, Completed };
+
+  bool handleReadResponse(const core::Message& msg, const msg::RespIoDone& read_done);
+  bool handleWriteResponse(const core::Message& msg, const msg::RespIoDone& write_done);
+  void startWritePhase(OssActor& oss);
+  void finalize(OssActor& oss, bool success, const std::string& detail);
+
+  std::string inode_;
+  std::string mds_mailbox_;
+  std::uint64_t migration_id_{0};
+  std::size_t expected_chunks_{0}; // read-phase expected completions
+  std::size_t expected_writes_{0};
+  std::size_t completed_read_chunks_{0};
+  std::size_t completed_write_chunks_{0};
+  std::size_t bytes_moved_{0};
+  bool failed_{false};
+  std::string failure_detail_;
+  Phase phase_{Phase::AwaitReadResponses};
+  std::unordered_map<std::size_t, bool> read_ready_by_chunk_index_;
+  std::vector<msg::ReqServerMigratePlan::TargetStripe> target_layout_;
+  std::unordered_map<std::uint64_t, PendingRead> pending_reads_by_request_id_;
+  std::unordered_map<std::uint64_t, PendingWrite> pending_writes_by_request_id_;
 };
 
 class MdsActor::HerculesMdsSession {
@@ -48,17 +64,13 @@ public:
   struct ChunkPlan {
     std::string source_ost;
     std::string source_oss_mailbox;
-    std::size_t source_offset{0};
-    std::string target_ost;
-    std::string target_oss_mailbox;
-    std::size_t target_offset{0};
+    std::size_t file_offset{0};
     std::size_t bytes{0};
     std::size_t chunk_index{0};
   };
 
   struct TargetPlan {
     std::string target_oss_mailbox;
-    std::size_t plan_index{0};
     std::vector<ChunkPlan> chunks;
     bool acknowledged{false};
     std::optional<bool> success;

@@ -243,8 +243,6 @@ bool SimpleOst::applyWrite(const msg::IoRequest &request, std::size_t io_size,
   // file-global logical offset. The request offset is global file position and
   // would massively overestimate per-OST usage for later stripes.
   std::size_t new_total = std::max(previous, io_size);
-  if (request.overwrite && io_size < previous)
-    new_total = io_size;
   if (new_total > previous) {
     if (!reserve(new_total - previous))
       return false;

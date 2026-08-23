@@ -379,7 +379,7 @@ void AutoSimulatedClient::dispatchStripe(std::size_t stripe_index) {
   const auto op = is_write ? msg::IoRequest::Operation::Write
                            : msg::IoRequest::Operation::Read;
   auto payload = std::make_unique<msg::IoRequest>(
-      *inode_, bytes, op, stripe.ost_name, stripe.start_offset, false,
+      *inode_, bytes, op, stripe.ost_name, stripe.start_offset,
       params_.preferred_oss_count, stripe_index, write_attempt_token_);
   payload->read_lock = !is_write;
   payload->job_id = params_.job_id; // Propagate job_id for jobstats
@@ -695,7 +695,7 @@ void AutoSimulatedClient::dispatchNextMigrationChunk() {
   migration_pending_write_stripe_index_ = dst_loc->stripe_index;
   auto payload = std::make_unique<msg::IoRequest>(
       migration_source_inode_, chunk, msg::IoRequest::Operation::Read, src.ost_name,
-      migration_copy_offset_, false, 0, src_loc->stripe_index, write_attempt_token_);
+      migration_copy_offset_, 0, src_loc->stripe_index, write_attempt_token_);
   payload->read_lock = true;
   core::Message read_msg{session_id_, "", src.oss_mailbox, std::move(payload)};
   enqueue(std::move(read_msg));
@@ -746,7 +746,7 @@ void AutoSimulatedClient::handleMigrationReadAck(const msg::RespIoDone& io) {
       migration_shadow_layout_.stripes[migration_pending_write_stripe_index_];
   auto payload = std::make_unique<msg::IoRequest>(
       migration_shadow_inode_, migration_pending_chunk_bytes_,
-      msg::IoRequest::Operation::Write, target.ost_name, migration_copy_offset_, false,
+      msg::IoRequest::Operation::Write, target.ost_name, migration_copy_offset_,
       params_.migration_target_stripes, migration_pending_write_stripe_index_,
       write_attempt_token_);
   core::Message write_msg{session_id_, "", target.oss_mailbox, std::move(payload)};

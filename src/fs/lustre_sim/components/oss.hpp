@@ -50,21 +50,21 @@ private:
   };
 
   sim::storage::OstBase* resolveDisk(const std::string& ost_name);
-  std::string planKey(std::uint64_t migration_id, std::size_t plan_index) const;
+  std::string planKey(std::uint64_t migration_id, const std::string& inode) const;
+  std::uint64_t nextHerculesIoRequestId();
   void sendServerMigratePlanResponse(const std::string& mds_mailbox, bool success,
                                      const std::string& inode,
                                      std::uint64_t migration_id,
-                                     std::size_t target_plan_index,
                                      std::size_t bytes_moved,
                                      const std::string& detail);
   bool handleShutdownMessage(const sim::core::Message& msg);
   bool handleInodeReclaimRequest(const sim::core::Message& msg);
   bool handleInodeExtentSetRequest(const sim::core::Message& msg);
   bool handleServerMigratePlanRequest(const sim::core::Message& msg);
-  bool handleServerMigrateChunkRequest(const sim::core::Message& msg);
-  bool handleServerMigrateWriteRequest(const sim::core::Message& msg);
+  bool handleServerMigrateResponse(const sim::core::Message& msg);
   bool handleIoDataRequest(const sim::core::Message& msg);
   void handleRequest(const sim::core::Message& msg);
+  void cleanupCompletedHerculesPlans();
   void mountOst(std::unique_ptr<sim::storage::OstBase> disk);
   void pollPendingIo();
   void sendStatusUpdate();
@@ -75,9 +75,10 @@ private:
 
   std::unordered_map<std::string, std::unique_ptr<sim::storage::OstBase>> disks_;
   std::unordered_map<std::string, double> ost_recovery_deadline_;
-  std::unordered_map<std::string, ActiveOssHerculesTargetPlan>
+  std::unordered_map<std::string, HerculesTargetOssSession>
       active_hercules_target_plans_;
   std::vector<PendingIo> pending_io_;
+  std::uint64_t next_hercules_io_request_id_{1};
   OssParams params_;
   double next_status_update_time_{0.0};
 };
