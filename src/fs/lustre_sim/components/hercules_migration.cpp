@@ -52,12 +52,6 @@ bool MdsActor::HerculesMdsSession::initialize(std::string &detail) {
     append_extent(final_source_extents_, stripe);
   for (const auto &stripe : target_layout_.stripes)
     append_extent(final_target_extents_, stripe);
-  for (const auto &[target_ost, target_bytes] : final_target_extents_) {
-    const auto source_it = final_source_extents_.find(target_ost);
-    const std::size_t source_bytes =
-        source_it == final_source_extents_.end() ? 0 : source_it->second;
-    reserved_target_extents_[target_ost] = std::max(source_bytes, target_bytes);
-  }
 
   for (const auto &dst : target_layout_.stripes) {
     if (dst.oss_mailbox.empty()) {
@@ -85,7 +79,7 @@ bool MdsActor::HerculesMdsSession::initialize(std::string &detail) {
       continue;
     if (plan_by_target_oss.count(dst.oss_mailbox) == 0) {
       plan_by_target_oss.emplace(dst.oss_mailbox, target_plans_.size());
-      target_plans_.push_back(TargetPlan{dst.oss_mailbox, chunks_});
+      target_plans_.push_back(TargetPlan{dst.oss_mailbox});
     }
   }
 
@@ -97,7 +91,7 @@ void MdsActor::HerculesMdsSession::start() {
     complete(true, "ok");
     return;
   }
-  phase_ = Phase::DispatchingPlans;
+  phase_ = Phase::AwaitPlanAck;
   dispatchPlans();
 }
 
@@ -134,7 +128,6 @@ void MdsActor::HerculesMdsSession::onPlanAck(
   }
 
   plan.acknowledged = true;
-  plan.success = payload.success;
   if (payload.success) {
     bytes_moved_ += payload.bytes_moved;
   } else {
@@ -160,14 +153,10 @@ void MdsActor::HerculesMdsSession::onPlanAck(
 }
 
 void MdsActor::HerculesMdsSession::dispatchPlans() {
-  if (phase_ != Phase::DispatchingPlans)
-    return;
-  phase_ = Phase::AwaitPlanAck;
-
   for (const auto &plan : target_plans_) {
     std::vector<msg::ReqServerMigratePlan::Chunk> plan_chunks;
-    plan_chunks.reserve(plan.chunks.size());
-    for (const auto &chunk : plan.chunks) {
+    plan_chunks.reserve(chunks_.size());
+    for (const auto &chunk : chunks_) {
       plan_chunks.push_back(msg::ReqServerMigratePlan::Chunk{
           chunk.source_ost, chunk.source_oss_mailbox, chunk.file_offset,
           chunk.bytes, chunk.chunk_index});
@@ -237,29 +226,17 @@ void MdsActor::HerculesMdsSession::complete(bool success,
       core::Message reclaim_msg{0, mds_.name(), *source_oss, std::move(reclaim)};
       mds_.sendAsync(*source_oss, reclaim_msg);
     }
-    for (const auto &[target_ost, target_bytes] : final_target_extents_) {
-      const auto target_oss = resolveOssForOst(mds_.cached_table_, target_ost);
-      if (!target_oss.has_value())
-        continue;
-      auto set_target = std::make_unique<msg::ReqSetInodeExtent>(
-          inode_, target_ost, target_bytes, "hercules-migrate-finalize");
-      core::Message set_target_msg{0, mds_.name(), *target_oss,
-                                   std::move(set_target)};
-      mds_.sendAsync(*target_oss, set_target_msg);
-    }
   } else {
-    for (const auto &[target_ost, _reserved] : reserved_target_extents_) {
+    for (const auto &[target_ost, _] : final_target_extents_) {
+      if (final_source_extents_.count(target_ost) != 0)
+        continue;
       const auto target_oss = resolveOssForOst(mds_.cached_table_, target_ost);
       if (!target_oss.has_value())
         continue;
-      const auto source_it = final_source_extents_.find(target_ost);
-      const std::size_t rollback_bytes =
-          source_it == final_source_extents_.end() ? 0 : source_it->second;
-      auto rollback = std::make_unique<msg::ReqSetInodeExtent>(
-          inode_, target_ost, rollback_bytes, "hercules-migrate-rollback");
-      core::Message rollback_msg{0, mds_.name(), *target_oss,
-                                 std::move(rollback)};
-      mds_.sendAsync(*target_oss, rollback_msg);
+      auto reclaim = std::make_unique<msg::ReqReclaimInode>(
+          inode_, target_ost, "hercules-migrate-reclaim-target-on-failure");
+      core::Message reclaim_msg{0, mds_.name(), *target_oss, std::move(reclaim)};
+      mds_.sendAsync(*target_oss, reclaim_msg);
     }
   }
 

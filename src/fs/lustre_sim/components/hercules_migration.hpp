@@ -4,7 +4,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -59,7 +58,7 @@ private:
 
 class MdsActor::HerculesMdsSession {
 public:
-  enum class Phase { DispatchingPlans, AwaitPlanAck, Completed };
+  enum class Phase { AwaitPlanAck, Completed };
 
   struct ChunkPlan {
     std::string source_ost;
@@ -71,9 +70,7 @@ public:
 
   struct TargetPlan {
     std::string target_oss_mailbox;
-    std::vector<ChunkPlan> chunks;
     bool acknowledged{false};
-    std::optional<bool> success;
   };
 
   HerculesMdsSession(MdsActor& mds, std::uint64_t migration_id,
@@ -110,10 +107,9 @@ private:
   std::size_t bytes_moved_{0};
   bool any_plan_failed_{false};
   std::string first_failure_detail_;
-  Phase phase_{Phase::DispatchingPlans};
+  Phase phase_{Phase::AwaitPlanAck};
   std::unordered_map<std::string, std::size_t> final_source_extents_;
   std::unordered_map<std::string, std::size_t> final_target_extents_;
-  std::unordered_map<std::string, std::size_t> reserved_target_extents_;
 };
 
 } // namespace sim::fs::lustre_sim
