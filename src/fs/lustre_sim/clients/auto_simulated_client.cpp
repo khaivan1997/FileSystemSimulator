@@ -77,8 +77,7 @@ void AutoSimulatedClient::handleMessage(const core::Message &msg) {
         if (handleMigrationMetadataResponse(*metadata))
           return;
       }
-    } else if (migration_phase_ == MigrationPhase::AwaitReadAck ||
-               migration_phase_ == MigrationPhase::AwaitWriteAck) {
+    } else if (migration_phase_ == MigrationPhase::InProgress) {
       if (auto *io = msg.as<msg::RespIoDone>()) {
         if (handleMigrationIoDone(*io))
           return;
@@ -550,9 +549,11 @@ void AutoSimulatedClient::startMigration() {
   migration_source_layout_ = {};
   migration_shadow_layout_ = {};
   migration_total_bytes_ = 0;
-  migration_copy_offset_ = 0;
-  migration_pending_chunk_bytes_ = 0;
-  migration_pending_write_stripe_index_ = 0;
+  migration_target_to_source_indices_.clear();
+  migration_source_chunk_ready_.clear();
+  migration_new_chunk_states_.clear();
+  migration_reads_inflight_ = 0;
+  migration_writes_inflight_ = 0;
   migration_source_lock_held_ = false;
   migration_shadow_lock_held_ = false;
   migration_phase_ = MigrationPhase::AwaitSourceMetadata;
@@ -573,15 +574,20 @@ bool AutoSimulatedClient::handleMigrationMetadataResponse(
 }
 
 bool AutoSimulatedClient::handleMigrationIoDone(const msg::RespIoDone& io) {
-  if (migration_phase_ == MigrationPhase::AwaitReadAck) {
+  if (migration_phase_ != MigrationPhase::InProgress)
+    return false;
+  if (!migration_source_inode_.empty() && io.inode == migration_source_inode_) {
     handleMigrationReadAck(io);
+    runNormalMigrationProgress();
     return true;
   }
-  if (migration_phase_ == MigrationPhase::AwaitWriteAck) {
+  if (!migration_shadow_inode_.empty() && io.inode == migration_shadow_inode_) {
     handleMigrationWriteAck(io);
+    runNormalMigrationProgress();
     return true;
   }
-  return false;
+  failMigration("migrate-unexpected-io-ack");
+  return true;
 }
 
 bool AutoSimulatedClient::handleMigrationSwapResponse(
@@ -622,8 +628,6 @@ bool AutoSimulatedClient::handleMigrationMigrateResponse(
 }
 
 void AutoSimulatedClient::abortMigration(const std::string& reason) {
-  if (migrationCompleted())
-    return;
   failMigration(reason);
 }
 
@@ -635,71 +639,118 @@ AutoSimulatedClient::migrationSumLayoutBytes(const msg::FileLayout& layout) cons
   return total;
 }
 
-std::optional<AutoSimulatedClient::MigrationStripeLocation>
-AutoSimulatedClient::migrationLocateStripe(const msg::FileLayout& layout,
-                                           std::size_t global_offset) const {
-  for (std::size_t i = 0; i < layout.stripes.size(); ++i) {
-    const auto& stripe = layout.stripes[i];
-    const std::size_t stripe_end = stripe.start_offset + stripe.extent_bytes;
-    if (global_offset >= stripe.start_offset && global_offset < stripe_end)
-      return MigrationStripeLocation{i, global_offset - stripe.start_offset};
+void AutoSimulatedClient::dispatchNormalMigrationReads() {
+  migration_source_chunk_ready_.assign(migration_source_layout_.stripes.size(), false);
+  migration_reads_inflight_ = 0;
+  for (std::size_t source_idx = 0; source_idx < migration_source_layout_.stripes.size();
+       ++source_idx) {
+    const auto& src = migration_source_layout_.stripes[source_idx];
+    if (src.extent_bytes == 0) {
+      migration_source_chunk_ready_[source_idx] = true;
+      continue;
+    }
+    if (src.oss_mailbox.empty()) {
+      failMigration("migrate-missing-oss-mailbox");
+      return;
+    }
+    auto payload = std::make_unique<msg::IoRequest>(
+        migration_source_inode_, src.extent_bytes, msg::IoRequest::Operation::Read,
+        src.ost_name, src.start_offset, 0, source_idx, write_attempt_token_);
+    payload->read_lock = true;
+    core::Message read_msg{session_id_, "", src.oss_mailbox, std::move(payload)};
+    enqueue(std::move(read_msg));
+    ++migration_reads_inflight_;
   }
-  return std::nullopt;
+  if (migration_reads_inflight_ == 0) {
+    failMigration("migrate-missing-source-range");
+    return;
+  }
+  migration_phase_ = MigrationPhase::InProgress;
 }
 
-void AutoSimulatedClient::dispatchNextMigrationChunk() {
-  if (migration_copy_offset_ >= migration_total_bytes_) {
-    auto payload = std::make_unique<msg::ReqSwapLayout>(migration_source_inode_,
-                                                        migration_shadow_inode_);
-    core::Message swap_msg{session_id_, "", mds_mailbox_, std::move(payload)};
-    enqueue(std::move(swap_msg));
-    migration_phase_ = MigrationPhase::AwaitSwapAck;
+void AutoSimulatedClient::dispatchMigrationSwap() {
+  auto payload = std::make_unique<msg::ReqSwapLayout>(migration_source_inode_,
+                                                      migration_shadow_inode_);
+  core::Message swap_msg{session_id_, "", mds_mailbox_, std::move(payload)};
+  enqueue(std::move(swap_msg));
+  migration_phase_ = MigrationPhase::AwaitSwapAck;
+}
+
+void AutoSimulatedClient::dispatchNormalMigrationWrites() {
+  for (std::size_t target_idx = 0; target_idx < migration_shadow_layout_.stripes.size();
+       ++target_idx) {
+    const auto& target = migration_shadow_layout_.stripes[target_idx];
+    if (target.extent_bytes == 0)
+      continue;
+    if (migration_new_chunk_states_[target_idx] != NewChunkWriteState::NotReady)
+      continue;
+    if (!migrationTargetReadsComplete(target_idx))
+      continue;
+    if (target.oss_mailbox.empty()) {
+      failMigration("migrate-missing-oss-mailbox");
+      return;
+    }
+    auto payload = std::make_unique<msg::IoRequest>(
+        migration_shadow_inode_, target.extent_bytes,
+        msg::IoRequest::Operation::Write, target.ost_name, target.start_offset,
+        params_.migration_target_stripes, target_idx, write_attempt_token_);
+    core::Message write_msg{session_id_, "", target.oss_mailbox, std::move(payload)};
+    enqueue(std::move(write_msg));
+    migration_new_chunk_states_[target_idx] = NewChunkWriteState::InProgress;
+    ++migration_writes_inflight_;
+  }
+}
+
+void AutoSimulatedClient::runNormalMigrationProgress() {
+  if (migration_phase_ != MigrationPhase::InProgress)
+    return;
+  dispatchNormalMigrationWrites();
+
+  bool has_not_ready_targets = false;
+  bool has_inprogress_targets = false;
+  for (std::size_t target_idx = 0; target_idx < migration_shadow_layout_.stripes.size();
+       ++target_idx) {
+    const auto& target = migration_shadow_layout_.stripes[target_idx];
+    if (target.extent_bytes == 0)
+      continue;
+    if (migration_new_chunk_states_[target_idx] == NewChunkWriteState::NotReady) {
+      has_not_ready_targets = true;
+      continue;
+    }
+    if (migration_new_chunk_states_[target_idx] == NewChunkWriteState::InProgress)
+      has_inprogress_targets = true;
+  }
+
+  if (has_not_ready_targets) {
+    if (migration_reads_inflight_ == 0) {
+      failMigration("migrate-target-not-ready");
+      return;
+    }
     return;
   }
 
-  const auto src_loc =
-      migrationLocateStripe(migration_source_layout_, migration_copy_offset_);
-  const auto dst_loc =
-      migrationLocateStripe(migration_shadow_layout_, migration_copy_offset_);
-  if (!src_loc.has_value() || !dst_loc.has_value()) {
-    failMigration("migrate-offset-out-of-layout");
+  if (has_inprogress_targets)
+    return;
+
+  if (migration_writes_inflight_ != 0) {
+    failMigration("migrate-write-state-inconsistent");
     return;
   }
 
-  const auto& src = migration_source_layout_.stripes[src_loc->stripe_index];
-  const auto& dst = migration_shadow_layout_.stripes[dst_loc->stripe_index];
-  if (src.oss_mailbox.empty() || dst.oss_mailbox.empty()) {
-    failMigration("migrate-missing-oss-mailbox");
-    return;
-  }
+  dispatchMigrationSwap();
+}
 
-  const std::size_t source_remaining = src.extent_bytes - src_loc->local_offset;
-  const std::size_t target_remaining = dst.extent_bytes - dst_loc->local_offset;
-  const std::size_t total_remaining = migration_total_bytes_ - migration_copy_offset_;
-  std::size_t chunk = params_.migration_chunk_size_bytes;
-  if (chunk == 0)
-    chunk = params_.io_size_bytes;
-  if (chunk == 0)
-    chunk = AutoClientConfig{}.io_size_bytes;
-  if (chunk == 0)
-    chunk = 64ull * 1024ull * 1024ull;
-  chunk = std::min(chunk, source_remaining);
-  chunk = std::min(chunk, target_remaining);
-  chunk = std::min(chunk, total_remaining);
-  if (chunk == 0) {
-    failMigration("migrate-zero-chunk");
-    return;
+bool AutoSimulatedClient::migrationTargetReadsComplete(std::size_t target_idx) const {
+  if (target_idx >= migration_target_to_source_indices_.size())
+    return false;
+  const auto& sources = migration_target_to_source_indices_[target_idx];
+  for (const std::size_t source_idx : sources) {
+    if (source_idx >= migration_source_chunk_ready_.size())
+      return false;
+    if (!migration_source_chunk_ready_[source_idx])
+      return false;
   }
-
-  migration_pending_chunk_bytes_ = chunk;
-  migration_pending_write_stripe_index_ = dst_loc->stripe_index;
-  auto payload = std::make_unique<msg::IoRequest>(
-      migration_source_inode_, chunk, msg::IoRequest::Operation::Read, src.ost_name,
-      migration_copy_offset_, 0, src_loc->stripe_index, write_attempt_token_);
-  payload->read_lock = true;
-  core::Message read_msg{session_id_, "", src.oss_mailbox, std::move(payload)};
-  enqueue(std::move(read_msg));
-  migration_phase_ = MigrationPhase::AwaitReadAck;
+  return true;
 }
 
 void AutoSimulatedClient::handleMigrationSourceMetadata(
@@ -733,8 +784,41 @@ void AutoSimulatedClient::handleMigrationShadowMetadata(
     failMigration("shadow-layout-insufficient");
     return;
   }
-  migration_copy_offset_ = 0;
-  dispatchNextMigrationChunk();
+  migration_target_to_source_indices_.assign(migration_shadow_layout_.stripes.size(),
+                                             {});
+  migration_new_chunk_states_.assign(migration_shadow_layout_.stripes.size(),
+                                     NewChunkWriteState::NotReady);
+
+  for (std::size_t target_idx = 0; target_idx < migration_shadow_layout_.stripes.size();
+       ++target_idx) {
+    const auto& target = migration_shadow_layout_.stripes[target_idx];
+    if (target.extent_bytes == 0) {
+      migration_new_chunk_states_[target_idx] = NewChunkWriteState::WriteDone;
+      continue;
+    }
+
+    const std::size_t target_start = target.start_offset;
+    const std::size_t target_end = target.start_offset + target.extent_bytes;
+    for (std::size_t source_idx = 0; source_idx < migration_source_layout_.stripes.size();
+         ++source_idx) {
+      const auto& source = migration_source_layout_.stripes[source_idx];
+      if (source.extent_bytes == 0)
+        continue;
+      const std::size_t source_start = source.start_offset;
+      const std::size_t source_end = source.start_offset + source.extent_bytes;
+      const std::size_t overlap_start = std::max(target_start, source_start);
+      const std::size_t overlap_end = std::min(target_end, source_end);
+      if (overlap_end <= overlap_start)
+        continue;
+      migration_target_to_source_indices_[target_idx].push_back(source_idx);
+    }
+    if (migration_target_to_source_indices_[target_idx].empty()) {
+      failMigration("migrate-missing-source-range");
+      return;
+    }
+  }
+
+  dispatchNormalMigrationReads();
 }
 
 void AutoSimulatedClient::handleMigrationReadAck(const msg::RespIoDone& io) {
@@ -742,16 +826,21 @@ void AutoSimulatedClient::handleMigrationReadAck(const msg::RespIoDone& io) {
     failMigration(io.detail.empty() ? "migrate-read-failed" : io.detail);
     return;
   }
-  const auto& target =
-      migration_shadow_layout_.stripes[migration_pending_write_stripe_index_];
-  auto payload = std::make_unique<msg::IoRequest>(
-      migration_shadow_inode_, migration_pending_chunk_bytes_,
-      msg::IoRequest::Operation::Write, target.ost_name, migration_copy_offset_,
-      params_.migration_target_stripes, migration_pending_write_stripe_index_,
-      write_attempt_token_);
-  core::Message write_msg{session_id_, "", target.oss_mailbox, std::move(payload)};
-  enqueue(std::move(write_msg));
-  migration_phase_ = MigrationPhase::AwaitWriteAck;
+  const std::size_t source_idx = io.stripe_index;
+  if (source_idx >= migration_source_chunk_ready_.size()) {
+    failMigration("migrate-source-read-out-of-range");
+    return;
+  }
+  if (migration_source_chunk_ready_[source_idx]) {
+    failMigration("migrate-source-read-duplicate");
+    return;
+  }
+  if (migration_reads_inflight_ == 0) {
+    failMigration("migrate-read-inflight-underflow");
+    return;
+  }
+  migration_source_chunk_ready_[source_idx] = true;
+  --migration_reads_inflight_;
 }
 
 void AutoSimulatedClient::handleMigrationWriteAck(const msg::RespIoDone& io) {
@@ -759,8 +848,22 @@ void AutoSimulatedClient::handleMigrationWriteAck(const msg::RespIoDone& io) {
     failMigration(io.detail.empty() ? "migrate-write-failed" : io.detail);
     return;
   }
-  migration_copy_offset_ += migration_pending_chunk_bytes_;
-  dispatchNextMigrationChunk();
+  const std::size_t target_idx = io.stripe_index;
+  if (target_idx >= migration_new_chunk_states_.size()) {
+    failMigration("migrate-write-target-out-of-range");
+    return;
+  }
+  if (migration_new_chunk_states_[target_idx] !=
+      NewChunkWriteState::InProgress) {
+    failMigration("migrate-write-target-not-pending");
+    return;
+  }
+  if (migration_writes_inflight_ == 0) {
+    failMigration("migrate-write-inflight-underflow");
+    return;
+  }
+  migration_new_chunk_states_[target_idx] = NewChunkWriteState::WriteDone;
+  --migration_writes_inflight_;
 }
 
 void AutoSimulatedClient::startHerculesMigration() {
@@ -786,6 +889,8 @@ void AutoSimulatedClient::startNormalMigration() {
 }
 
 void AutoSimulatedClient::failMigration(const std::string& reason) {
+  if (migrationCompleted())
+    return;
   if (!migration_shadow_inode_.empty())
     notifyLayoutFailureForInode(migration_shadow_inode_, reason, {});
   if (migration_shadow_lock_held_ && !migration_shadow_inode_.empty()) {
@@ -802,6 +907,8 @@ void AutoSimulatedClient::failMigration(const std::string& reason) {
   final_success_ = false;
   final_reason_ = reason;
   completed_ = true;
+  migration_reads_inflight_ = 0;
+  migration_writes_inflight_ = 0;
   migration_phase_ = MigrationPhase::Completed;
 }
 
@@ -812,6 +919,8 @@ void AutoSimulatedClient::completeMigrationSuccess(const std::string& reason) {
   final_success_ = true;
   final_reason_ = reason;
   completed_ = true;
+  migration_reads_inflight_ = 0;
+  migration_writes_inflight_ = 0;
   migration_phase_ = MigrationPhase::Completed;
 }
 

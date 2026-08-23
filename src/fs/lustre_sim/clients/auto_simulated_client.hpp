@@ -47,16 +47,16 @@ private:
     Disabled,
     AwaitSourceMetadata,
     AwaitShadowMetadata,
-    AwaitReadAck,
-    AwaitWriteAck,
+    InProgress,
     AwaitSwapAck,
     AwaitHerculesAck,
     Completed
   };
 
-  struct MigrationStripeLocation {
-    std::size_t stripe_index{0};
-    std::size_t local_offset{0};
+  enum class NewChunkWriteState : std::uint8_t {
+    NotReady,
+    InProgress,
+    WriteDone
   };
 
   void enqueue(core::Message message);
@@ -91,9 +91,6 @@ private:
   void abortMigration(const std::string& reason);
   bool migrationCompleted() const { return migration_phase_ == MigrationPhase::Completed; }
   std::size_t migrationSumLayoutBytes(const msg::FileLayout& layout) const;
-  std::optional<MigrationStripeLocation>
-  migrationLocateStripe(const msg::FileLayout& layout, std::size_t global_offset) const;
-  void dispatchNextMigrationChunk();
   void handleMigrationSourceMetadata(const msg::MetadataResponse& metadata);
   void handleMigrationShadowMetadata(const msg::MetadataResponse& metadata);
   void handleMigrationReadAck(const msg::RespIoDone& io);
@@ -102,6 +99,11 @@ private:
   void startNormalMigration();
   void failMigration(const std::string& reason);
   void completeMigrationSuccess(const std::string& reason);
+  void dispatchNormalMigrationReads();
+  void dispatchNormalMigrationWrites();
+  void runNormalMigrationProgress();
+  void dispatchMigrationSwap();
+  bool migrationTargetReadsComplete(std::size_t target_idx) const;
 
   std::uint64_t session_id_;
   AutoClientConfig params_;
@@ -140,9 +142,11 @@ private:
   msg::FileLayout migration_source_layout_;
   msg::FileLayout migration_shadow_layout_;
   std::size_t migration_total_bytes_{0};
-  std::size_t migration_copy_offset_{0};
-  std::size_t migration_pending_chunk_bytes_{0};
-  std::size_t migration_pending_write_stripe_index_{0};
+  std::vector<std::vector<std::size_t>> migration_target_to_source_indices_;
+  std::vector<bool> migration_source_chunk_ready_;
+  std::vector<NewChunkWriteState> migration_new_chunk_states_;
+  std::size_t migration_reads_inflight_{0};
+  std::size_t migration_writes_inflight_{0};
   bool migration_source_lock_held_{false};
   bool migration_shadow_lock_held_{false};
 
