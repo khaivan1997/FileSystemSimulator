@@ -56,7 +56,8 @@ private:
   enum class NewChunkWriteState : std::uint8_t {
     NotReady,
     InProgress,
-    WriteDone
+    Succeeded,
+    Failed
   };
 
   void enqueue(core::Message message);
@@ -75,7 +76,9 @@ private:
   void notifyLayoutFailure(const std::string& reason, const std::string& ost_name);
   void notifyLayoutFailureForInode(const std::string& inode,
                                    const std::string& reason,
-                                   const std::string& ost_name);
+                                   const std::string& ost_name,
+                                   std::vector<msg::LayoutFailure::ExtentReport>
+                                       completed_target_extents = {});
   void reportIncompleteStripesAsFailures(const std::string& reason);
   void maybeFinishIo();
   bool allStripesCompleted() const;
@@ -147,8 +150,10 @@ private:
   std::vector<NewChunkWriteState> migration_new_chunk_states_;
   std::size_t migration_reads_inflight_{0};
   std::size_t migration_writes_inflight_{0};
+  std::vector<bool> migration_source_chunk_received_;
   bool migration_source_lock_held_{false};
   bool migration_shadow_lock_held_{false};
+  std::string migration_failure_reason_;
 
   msg::MigrationStrategy migration_strategy_{
       msg::MigrationStrategy::Normal};

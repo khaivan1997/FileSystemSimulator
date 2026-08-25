@@ -130,9 +130,10 @@ void ElastiSim::startSimulation(int argc, char* argv[]) {
 		}
 
 		if (getPropertyIfExists(host->get_property("node_local_bb")) == "true") {
+			const char* read_bandwidth = host->get_property("bb_read_bw");
+			const char* write_bandwidth = host->get_property("bb_write_bw");
 			s4u_Disk* disk = host->create_disk("BurstBuffer@" + hostname,
-					host->get_property("bb_read_bw"),
-					host->get_property("bb_write_bw"));
+					read_bandwidth, write_bandwidth);
 			disk->seal();
 			if (getPropertyIfExists(host->get_property("wide_striping")) == "true") {
 

@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <ranges>
+#include <unordered_map>
 #include <unordered_set>
 
 XBT_LOG_NEW_DEFAULT_CATEGORY(fs_mds, "Metadata server actor");
@@ -612,27 +613,51 @@ void MdsActor::reclaimShadowExtents(std::uint64_t id, const std::string &inode,
     return;
   }
 
-  std::unordered_set<std::string> reclaimed_osts;
-  for (const auto &stripe : staged_or_committed->stripes) {
+  dispatchReclaimForLayout(id, inode,
+                           buildLayoutFromRecord(*staged_or_committed, inode),
+                           reason);
+}
+
+void MdsActor::dispatchReclaimForLayout(std::uint64_t id,
+                                        const std::string &inode,
+                                        const msg::FileLayout &layout,
+                                        const std::string &reason) {
+  std::vector<msg::LayoutFailure::ExtentReport> extents;
+  extents.reserve(layout.stripes.size());
+  for (const auto &stripe : layout.stripes) {
     if (stripe.ost_name.empty())
       continue;
-    if (!reclaimed_osts.insert(stripe.ost_name).second)
-      continue;
+    extents.push_back({stripe.ost_name, stripe.extent_bytes});
+  }
+  dispatchReclaimForExtents(id, inode, extents, reason);
+}
 
-    const auto oss_mailbox = resolveOssForOst(cached_table_, stripe.ost_name);
+void MdsActor::dispatchReclaimForExtents(
+    std::uint64_t id, const std::string &inode,
+    const std::vector<msg::LayoutFailure::ExtentReport> &extents,
+    const std::string &reason) {
+  std::unordered_map<std::string, std::size_t> extents_by_ost;
+  for (const auto &extent : extents) {
+    if (extent.ost_name.empty() || extent.extent_bytes == 0)
+      continue;
+    extents_by_ost[extent.ost_name] += extent.extent_bytes;
+  }
+  for (const auto &[ost_name, extent_bytes] : extents_by_ost) {
+    const auto oss_mailbox = resolveOssForOst(cached_table_, ost_name);
     if (!oss_mailbox.has_value()) {
       SIM_LOG_WARN(name(),
                    "reclaim skipped inode=%s ost=%s: unresolved OSS mailbox",
-                   inode.c_str(), stripe.ost_name.c_str());
+                   inode.c_str(), ost_name.c_str());
       continue;
     }
 
     auto payload =
-        std::make_unique<msg::ReqReclaimInode>(inode, stripe.ost_name, reason);
+        std::make_unique<msg::ReqReclaimExtent>(ost_name, extent_bytes, reason);
     core::Message reclaim{id, name(), *oss_mailbox, std::move(payload)};
     sendAsync(*oss_mailbox, reclaim);
-    SIM_LOG_INFO(name(), "requested inode reclaim inode=%s ost=%s oss=%s",
-                 inode.c_str(), stripe.ost_name.c_str(), oss_mailbox->c_str());
+    SIM_LOG_INFO(name(), "requested extent reclaim inode=%s ost=%s bytes=%zu oss=%s",
+                 inode.c_str(), ost_name.c_str(), extent_bytes,
+                 oss_mailbox->c_str());
   }
 }
 
@@ -726,6 +751,12 @@ void MdsActor::handleLayoutFailure(const core::Message &msg,
     sim::core::MyDatabase::instance().markTxnFailure(
         failure.inode, owner, failure.ost_name, failure.write_attempt_token);
   }
+  if (!failure.completed_target_extents.empty() &&
+      (failure.write_attempt_token == 0 || token_matches)) {
+    dispatchReclaimForExtents(msg.id, failure.inode,
+                              failure.completed_target_extents,
+                              "normal-migrate-reclaim-target-on-failure");
+  }
   if (!failure.ost_name.empty() && !owner_has_staged &&
       failure.write_attempt_token == 0)
     sim::core::MyDatabase::instance().markFailure(failure.inode,
@@ -761,15 +792,19 @@ void MdsActor::handleSwapLayout(const core::Message& msg,
     return;
   }
 
-  if (!sim::core::MyDatabase::instance()
-           .getStagedOrCommitted(payload.inode_orig, owner)
-           .has_value() ||
-      !sim::core::MyDatabase::instance()
-           .getStagedOrCommitted(payload.inode_shadow, owner)
-           .has_value()) {
+  const auto source_record =
+      sim::core::MyDatabase::instance().getStagedOrCommitted(
+          payload.inode_orig, owner);
+  const auto shadow_record =
+      sim::core::MyDatabase::instance().getStagedOrCommitted(
+          payload.inode_shadow, owner);
+  if (!source_record.has_value() || !shadow_record.has_value()) {
     reply(false, "missing-layout");
     return;
   }
+
+  const msg::FileLayout source_layout =
+      buildLayoutFromRecord(*source_record, payload.inode_orig);
 
   const bool swapped = sim::core::MyDatabase::instance().swapLayouts(
       payload.inode_orig, payload.inode_shadow, owner);
@@ -778,6 +813,8 @@ void MdsActor::handleSwapLayout(const core::Message& msg,
     return;
   }
 
+  dispatchReclaimForLayout(msg.id, payload.inode_orig, source_layout,
+                          "normal-migrate-reclaim-source");
   SIM_LOG_INFO(name(), "swapped layouts inode_orig=%s inode_shadow=%s owner=%s",
                payload.inode_orig.c_str(), payload.inode_shadow.c_str(),
                owner.c_str());

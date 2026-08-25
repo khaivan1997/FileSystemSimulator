@@ -11,20 +11,20 @@
     </host>
     <host id="compute1" speed="15Gf">
       <prop id="node_local_bb" value="true"/>
-      <prop id="read_bw" value="5GBps"/>
-      <prop id="write_bw" value="4GBps"/>
+      <prop id="bb_read_bw" value="5GBps"/>
+      <prop id="bb_write_bw" value="4GBps"/>
       <prop id="pfs_targets" value="client1_host"/>
     </host>
     <host id="compute2" speed="15Gf">
       <prop id="node_local_bb" value="true"/>
-      <prop id="read_bw" value="5GBps"/>
-      <prop id="write_bw" value="4GBps"/>
+      <prop id="bb_read_bw" value="5GBps"/>
+      <prop id="bb_write_bw" value="4GBps"/>
       <prop id="pfs_targets" value="client1_host"/>
     </host>
     <host id="compute3" speed="15Gf">
       <prop id="node_local_bb" value="true"/>
-      <prop id="read_bw" value="5GBps"/>
-      <prop id="write_bw" value="4GBps"/>
+      <prop id="bb_read_bw" value="5GBps"/>
+      <prop id="bb_write_bw" value="4GBps"/>
       <prop id="pfs_targets" value="client1_host"/>
     </host>
     <host id="mgs_host" speed="10Gf"/>

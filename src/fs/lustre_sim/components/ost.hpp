@@ -32,9 +32,7 @@ public:
   void initializeFromDatabase();
 
   struct ExtentReservation {
-    bool had_previous_extent{false};
-    std::size_t previous_extent_bytes{0};
-    std::size_t new_extent_bytes{0};
+    std::size_t reserved_bytes{0};
   };
 
   struct PreparedIo {
@@ -59,8 +57,7 @@ public:
   IoStartResult startIo(const core::Message& request, const std::string& owner);
   core::Message finishIo(PreparedIo&& prepared, double duration_seconds,
                          bool success = true, std::string detail = {});
-  std::size_t releaseInodeExtent(const std::string& inode);
-  bool setInodeExtent(const std::string& inode, std::size_t extent_bytes);
+  void reclaimExtent(std::size_t extent_bytes);
 
 private:
   bool acquireLock(const std::string &inode, const std::string &owner);
@@ -72,9 +69,6 @@ private:
   double performIo(std::size_t io_size, bool is_write) const;
 
   std::unordered_map<std::string, std::string> file_locks_;
-  // Local high-watermark per inode to avoid over-reserving capacity when
-  // MyDatabase updates arrive later than back-to-back writes.
-  std::unordered_map<std::string, std::size_t> local_extents_;
 };
 
 } // namespace sim::fs::lustre_sim

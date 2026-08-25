@@ -56,10 +56,12 @@ private:
                                      const std::string& inode,
                                      std::uint64_t migration_id,
                                      std::size_t bytes_moved,
-                                     const std::string& detail);
+                                     const std::string& detail,
+                                     std::vector<
+                                         msg::RespServerMigratePlan::ExtentReport>
+                                         completed_target_extents = {});
   bool handleShutdownMessage(const sim::core::Message& msg);
   bool handleInodeReclaimRequest(const sim::core::Message& msg);
-  bool handleInodeExtentSetRequest(const sim::core::Message& msg);
   bool handleServerMigratePlanRequest(const sim::core::Message& msg);
   bool handleServerMigrateResponse(const sim::core::Message& msg);
   bool handleIoDataRequest(const sim::core::Message& msg);

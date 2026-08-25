@@ -80,6 +80,13 @@ private:
   void reclaimShadowExtents(std::uint64_t id, const std::string &inode,
                             const std::string &owner,
                             const std::string &reason);
+  void dispatchReclaimForLayout(std::uint64_t id, const std::string &inode,
+                                const msg::FileLayout &layout,
+                                const std::string &reason);
+  void dispatchReclaimForExtents(
+      std::uint64_t id, const std::string &inode,
+      const std::vector<msg::LayoutFailure::ExtentReport> &extents,
+      const std::string &reason);
   void releaseLock(const std::string &inode, const std::string &owner);
   bool startHerculesMigration(const core::Message &msg,
                               const msg::ReqMigrateLayout &payload,

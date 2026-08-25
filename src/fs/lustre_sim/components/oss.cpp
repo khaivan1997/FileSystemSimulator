@@ -114,9 +114,12 @@ std::uint64_t OssActor::nextHerculesIoRequestId() {
 void OssActor::sendServerMigratePlanResponse(
     const std::string& mds_mailbox, bool success, const std::string& inode,
     std::uint64_t migration_id, std::size_t bytes_moved,
-    const std::string& detail) {
+    const std::string& detail,
+    std::vector<msg::RespServerMigratePlan::ExtentReport>
+        completed_target_extents) {
   auto payload = std::make_unique<msg::RespServerMigratePlan>(
-      success, inode, migration_id, bytes_moved, detail);
+      success, inode, migration_id, bytes_moved, detail,
+      std::move(completed_target_extents));
   core::Message response{0, name(), mds_mailbox, std::move(payload)};
   sendAsync(mds_mailbox, response);
 }
@@ -133,69 +136,34 @@ bool OssActor::handleShutdownMessage(const core::Message& msg) {
 }
 
 bool OssActor::handleInodeReclaimRequest(const core::Message& msg) {
-  const auto* reclaim_req = msg.as<msg::ReqReclaimInode>();
+  const auto* reclaim_req = msg.as<msg::ReqReclaimExtent>();
   if (reclaim_req == nullptr)
     return false;
 
   sim::storage::OstBase* disk = resolveDisk(reclaim_req->ost_name);
   if (disk == nullptr) {
-    SIM_LOG_WARN(name(), "reclaim request for inode=%s ignored: unknown ost=%s",
-                 reclaim_req->inode.c_str(), reclaim_req->ost_name.c_str());
+    SIM_LOG_WARN(name(), "reclaim request ignored: unknown ost=%s",
+                 reclaim_req->ost_name.c_str());
     return true;
   }
-  if (auto* simple_ost = dynamic_cast<SimpleOst*>(disk); simple_ost != nullptr) {
-    const std::size_t reclaimed = simple_ost->releaseInodeExtent(reclaim_req->inode);
-    SIM_LOG_INFO(name(),
-                 "reclaim inode=%s ost=%s reclaimed=%zu reason=%s used=%zu/%zu",
-                 reclaim_req->inode.c_str(), disk->name().c_str(), reclaimed,
-                 reclaim_req->reason.c_str(), disk->used_bytes(),
-                 disk->capacity_bytes());
-  } else {
-    SIM_LOG_WARN(name(),
-                 "reclaim request for inode=%s ignored: unsupported OST model %s",
-                 reclaim_req->inode.c_str(), disk->name().c_str());
-  }
-  return true;
-}
-
-bool OssActor::handleInodeExtentSetRequest(const core::Message& msg) {
-  const auto* set_extent = msg.as<msg::ReqSetInodeExtent>();
-  if (set_extent == nullptr)
-    return false;
-
-  auto send_set_extent_response = [&](bool success, const std::string& detail) {
-    if (set_extent->reply_mailbox.empty())
-      return;
-    auto payload = std::make_unique<msg::RespSetInodeExtent>(
-        success, set_extent->inode, set_extent->ost_name, set_extent->extent_bytes,
-        detail, set_extent->migration_id);
-    core::Message response{0, name(), set_extent->reply_mailbox,
-                           std::move(payload)};
-    sendAsync(set_extent->reply_mailbox, response);
-  };
-
-  sim::storage::OstBase* disk = resolveDisk(set_extent->ost_name);
-  if (disk == nullptr) {
-    SIM_LOG_WARN(name(), "set extent ignored inode=%s unknown ost=%s",
-                 set_extent->inode.c_str(), set_extent->ost_name.c_str());
-    send_set_extent_response(false, std::string(defaults::IO_STATUS_UNKNOWN_OST));
+  if (reclaim_req->extent_bytes > disk->used_bytes()) {
+    SIM_LOG_WARN(name(), "reclaim exceeds usage ost=%s bytes=%zu used=%zu",
+                 disk->name().c_str(), reclaim_req->extent_bytes,
+                 disk->used_bytes());
     return true;
   }
-  if (auto* simple_ost = dynamic_cast<SimpleOst*>(disk); simple_ost != nullptr) {
-    const bool ok =
-        simple_ost->setInodeExtent(set_extent->inode, set_extent->extent_bytes);
-    SIM_LOG_INFO(name(),
-                 "set extent inode=%s ost=%s bytes=%zu reason=%s success=%s used=%zu/%zu",
-                 set_extent->inode.c_str(), disk->name().c_str(),
-                 set_extent->extent_bytes, set_extent->reason.c_str(),
-                 ok ? "true" : "false", disk->used_bytes(),
-                 disk->capacity_bytes());
-    send_set_extent_response(ok, ok ? "ok" : std::string(defaults::IO_STATUS_CAPACITY_EXCEEDED));
+  if (auto* simple_ost = dynamic_cast<SimpleOst*>(disk);
+      simple_ost != nullptr) {
+    simple_ost->reclaimExtent(reclaim_req->extent_bytes);
   } else {
-    SIM_LOG_WARN(name(), "set extent ignored inode=%s unsupported OST model %s",
-                 set_extent->inode.c_str(), disk->name().c_str());
-    send_set_extent_response(false, "unsupported-ost-model");
+    SIM_LOG_WARN(name(), "reclaim ignored: unsupported OST model %s",
+                 disk->name().c_str());
+    return true;
   }
+  SIM_LOG_INFO(name(), "reclaimed ost=%s bytes=%zu reason=%s used=%zu/%zu",
+               disk->name().c_str(), reclaim_req->extent_bytes,
+               reclaim_req->reason.c_str(), disk->used_bytes(),
+               disk->capacity_bytes());
   return true;
 }
 
@@ -314,7 +282,7 @@ void OssActor::handleRequest(const core::Message &msg) {
                msg.src.c_str(), payload_desc.c_str());
 
   if (handleShutdownMessage(msg) || handleInodeReclaimRequest(msg) ||
-      handleInodeExtentSetRequest(msg) || handleServerMigratePlanRequest(msg) ||
+      handleServerMigratePlanRequest(msg) ||
       handleServerMigrateResponse(msg) ||
       handleIoDataRequest(msg))
     return;

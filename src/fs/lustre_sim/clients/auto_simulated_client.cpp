@@ -471,9 +471,11 @@ void AutoSimulatedClient::notifyLayoutFailure(const std::string &reason,
 
 void AutoSimulatedClient::notifyLayoutFailureForInode(
     const std::string& inode, const std::string& reason,
-    const std::string& ost_name) {
+    const std::string& ost_name,
+    std::vector<msg::LayoutFailure::ExtentReport> completed_target_extents) {
   auto payload = std::make_unique<msg::LayoutFailure>(
-      inode, ost_name, reason, write_attempt_token_);
+      inode, ost_name, reason, write_attempt_token_,
+      std::move(completed_target_extents));
   core::Message message{session_id_, "", mds_mailbox_, std::move(payload)};
   enqueue(std::move(message));
   SIM_LOG_WARN(actor_name_,
@@ -551,9 +553,11 @@ void AutoSimulatedClient::startMigration() {
   migration_total_bytes_ = 0;
   migration_target_to_source_indices_.clear();
   migration_source_chunk_ready_.clear();
+  migration_source_chunk_received_.clear();
   migration_new_chunk_states_.clear();
   migration_reads_inflight_ = 0;
   migration_writes_inflight_ = 0;
+  migration_failure_reason_.clear();
   migration_source_lock_held_ = false;
   migration_shadow_lock_held_ = false;
   migration_phase_ = MigrationPhase::AwaitSourceMetadata;
@@ -641,6 +645,8 @@ AutoSimulatedClient::migrationSumLayoutBytes(const msg::FileLayout& layout) cons
 
 void AutoSimulatedClient::dispatchNormalMigrationReads() {
   migration_source_chunk_ready_.assign(migration_source_layout_.stripes.size(), false);
+  migration_source_chunk_received_.assign(migration_source_layout_.stripes.size(),
+                                           false);
   migration_reads_inflight_ = 0;
   for (std::size_t source_idx = 0; source_idx < migration_source_layout_.stripes.size();
        ++source_idx) {
@@ -704,6 +710,11 @@ void AutoSimulatedClient::dispatchNormalMigrationWrites() {
 void AutoSimulatedClient::runNormalMigrationProgress() {
   if (migration_phase_ != MigrationPhase::InProgress)
     return;
+  if (!migration_failure_reason_.empty()) {
+    if (migration_reads_inflight_ == 0 && migration_writes_inflight_ == 0)
+      failMigration(migration_failure_reason_);
+    return;
+  }
   dispatchNormalMigrationWrites();
 
   bool has_not_ready_targets = false;
@@ -713,11 +724,13 @@ void AutoSimulatedClient::runNormalMigrationProgress() {
     const auto& target = migration_shadow_layout_.stripes[target_idx];
     if (target.extent_bytes == 0)
       continue;
-    if (migration_new_chunk_states_[target_idx] == NewChunkWriteState::NotReady) {
+    if (migration_new_chunk_states_[target_idx] ==
+        NewChunkWriteState::NotReady) {
       has_not_ready_targets = true;
       continue;
     }
-    if (migration_new_chunk_states_[target_idx] == NewChunkWriteState::InProgress)
+    if (migration_new_chunk_states_[target_idx] ==
+        NewChunkWriteState::InProgress)
       has_inprogress_targets = true;
   }
 
@@ -793,7 +806,7 @@ void AutoSimulatedClient::handleMigrationShadowMetadata(
        ++target_idx) {
     const auto& target = migration_shadow_layout_.stripes[target_idx];
     if (target.extent_bytes == 0) {
-      migration_new_chunk_states_[target_idx] = NewChunkWriteState::WriteDone;
+      migration_new_chunk_states_[target_idx] = NewChunkWriteState::Succeeded;
       continue;
     }
 
@@ -822,16 +835,13 @@ void AutoSimulatedClient::handleMigrationShadowMetadata(
 }
 
 void AutoSimulatedClient::handleMigrationReadAck(const msg::RespIoDone& io) {
-  if (!io.success) {
-    failMigration(io.detail.empty() ? "migrate-read-failed" : io.detail);
-    return;
-  }
   const std::size_t source_idx = io.stripe_index;
-  if (source_idx >= migration_source_chunk_ready_.size()) {
+  if (source_idx >= migration_source_chunk_ready_.size() ||
+      source_idx >= migration_source_chunk_received_.size()) {
     failMigration("migrate-source-read-out-of-range");
     return;
   }
-  if (migration_source_chunk_ready_[source_idx]) {
+  if (migration_source_chunk_received_[source_idx]) {
     failMigration("migrate-source-read-duplicate");
     return;
   }
@@ -839,15 +849,18 @@ void AutoSimulatedClient::handleMigrationReadAck(const msg::RespIoDone& io) {
     failMigration("migrate-read-inflight-underflow");
     return;
   }
-  migration_source_chunk_ready_[source_idx] = true;
+  migration_source_chunk_received_[source_idx] = true;
   --migration_reads_inflight_;
+  if (!io.success) {
+    if (migration_failure_reason_.empty())
+      migration_failure_reason_ =
+          io.detail.empty() ? "migrate-read-failed" : io.detail;
+    return;
+  }
+  migration_source_chunk_ready_[source_idx] = true;
 }
 
 void AutoSimulatedClient::handleMigrationWriteAck(const msg::RespIoDone& io) {
-  if (!io.success) {
-    failMigration(io.detail.empty() ? "migrate-write-failed" : io.detail);
-    return;
-  }
   const std::size_t target_idx = io.stripe_index;
   if (target_idx >= migration_new_chunk_states_.size()) {
     failMigration("migrate-write-target-out-of-range");
@@ -862,8 +875,13 @@ void AutoSimulatedClient::handleMigrationWriteAck(const msg::RespIoDone& io) {
     failMigration("migrate-write-inflight-underflow");
     return;
   }
-  migration_new_chunk_states_[target_idx] = NewChunkWriteState::WriteDone;
+  migration_new_chunk_states_[target_idx] =
+      io.success ? NewChunkWriteState::Succeeded
+                 : NewChunkWriteState::Failed;
   --migration_writes_inflight_;
+  if (!io.success && migration_failure_reason_.empty())
+    migration_failure_reason_ =
+        io.detail.empty() ? "migrate-write-failed" : io.detail;
 }
 
 void AutoSimulatedClient::startHerculesMigration() {
@@ -891,8 +909,23 @@ void AutoSimulatedClient::startNormalMigration() {
 void AutoSimulatedClient::failMigration(const std::string& reason) {
   if (migrationCompleted())
     return;
-  if (!migration_shadow_inode_.empty())
-    notifyLayoutFailureForInode(migration_shadow_inode_, reason, {});
+  if (!migration_shadow_inode_.empty()) {
+    std::unordered_map<std::string, std::size_t> completed_by_ost;
+    for (std::size_t i = 0; i < migration_new_chunk_states_.size(); ++i) {
+      if (migration_new_chunk_states_[i] != NewChunkWriteState::Succeeded)
+        continue;
+      if (i >= migration_shadow_layout_.stripes.size())
+        continue;
+      const auto& stripe = migration_shadow_layout_.stripes[i];
+      completed_by_ost[stripe.ost_name] += stripe.extent_bytes;
+    }
+    std::vector<msg::LayoutFailure::ExtentReport> completed_extents;
+    completed_extents.reserve(completed_by_ost.size());
+    for (const auto& [ost_name, extent_bytes] : completed_by_ost)
+      completed_extents.push_back({ost_name, extent_bytes});
+    notifyLayoutFailureForInode(migration_shadow_inode_, reason, {},
+                                std::move(completed_extents));
+  }
   if (migration_shadow_lock_held_ && !migration_shadow_inode_.empty()) {
     sendRevokeRequestForInode(migration_shadow_inode_, reason);
     releaseLockForInode(migration_shadow_inode_, reason, false, false);

@@ -29,6 +29,9 @@
 #include "Scheduler.h"
 #include "Sensing.h"
 #include "SimulationEngine.h"
+#include "core/simulation/logging.hpp"
+
+XBT_LOG_NEW_DEFAULT_CATEGORY(ElastiSimExt, "ElastiSim integration extension");
 
 namespace sim::integration {
 
@@ -70,6 +73,8 @@ void ElastiSimExt::registerActors(simgrid::s4u::Engine &engine, int argc,
   }
 
   const std::vector<s4u_Host *> &hosts = engine.get_all_hosts();
+  const std::size_t host_count = hosts.size();
+  SIM_LOG_INFO("ElastiSimExt", "discovered hosts=%zu", host_count);
   std::vector<s4u_Host *> filteredHosts;
   std::vector<s4u_Host *> filteredPfs;
 
@@ -124,9 +129,15 @@ void ElastiSimExt::registerActors(simgrid::s4u::Engine &engine, int argc,
     }
 
     if (getPropertyIfExists(host->get_property("node_local_bb")) == "true") {
+      const char *read_bandwidth = host->get_property("bb_read_bw");
+      const char *write_bandwidth = host->get_property("bb_write_bw");
+      SIM_LOG_INFO("ElastiSimExt",
+                   "host=%s node-local-bb bb_read_bw=%s bb_write_bw=%s",
+                   hostname.c_str(),
+                   read_bandwidth == nullptr ? "<null>" : read_bandwidth,
+                   write_bandwidth == nullptr ? "<null>" : write_bandwidth);
       s4u_Disk *disk = host->create_disk("BurstBuffer@" + hostname,
-                                         host->get_property("bb_read_bw"),
-                                         host->get_property("bb_write_bw"));
+                                         read_bandwidth, write_bandwidth);
       disk->seal();
       if (getPropertyIfExists(host->get_property("wide_striping")) == "true") {
 

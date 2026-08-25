@@ -31,25 +31,15 @@ SimpleOst::SimpleOst(std::string name,
 
 void SimpleOst::initializeFromDatabase()
 {
-  local_extents_.clear();
-
+  std::size_t used = 0;
   sim::core::MyDatabase::instance().forEachRecord(
-      [&](const std::string& inode, const sim::core::FileRecord& record) {
+      [&](const std::string&, const sim::core::FileRecord& record) {
         for (const auto& stripe : record.stripes) {
           if (stripe.ost_name != name())
             continue;
-          auto [it, inserted] =
-              local_extents_.emplace(inode, stripe.stripe_size_bytes);
-          if (!inserted && stripe.stripe_size_bytes > it->second)
-            it->second = stripe.stripe_size_bytes;
+          used += stripe.stripe_size_bytes;
         }
       });
-
-  std::size_t used = 0;
-  for (const auto& [inode, extent] : local_extents_) {
-    (void)inode;
-    used += extent;
-  }
   set_used_bytes(used);
 }
 
@@ -179,36 +169,9 @@ core::Message SimpleOst::finishIo(PreparedIo&& prepared, double duration_seconds
   return {0, name(), "", std::move(payload)};
 }
 
-std::size_t SimpleOst::releaseInodeExtent(const std::string& inode)
+void SimpleOst::reclaimExtent(std::size_t extent_bytes)
 {
-  const auto it = local_extents_.find(inode);
-  if (it == local_extents_.end())
-    return 0;
-  const std::size_t reclaimed = it->second;
-  if (reclaimed > 0)
-    release(reclaimed);
-  local_extents_.erase(it);
-  return reclaimed;
-}
-
-bool SimpleOst::setInodeExtent(const std::string& inode, std::size_t extent_bytes)
-{
-  std::size_t previous = 0;
-  if (const auto it = local_extents_.find(inode); it != local_extents_.end())
-    previous = it->second;
-
-  if (extent_bytes > previous) {
-    if (!reserve(extent_bytes - previous))
-      return false;
-  } else if (previous > extent_bytes) {
-    release(previous - extent_bytes);
-  }
-
-  if (extent_bytes == 0)
-    local_extents_.erase(inode);
-  else
-    local_extents_[inode] = extent_bytes;
-  return true;
+  release(extent_bytes);
 }
 
 bool SimpleOst::acquireLock(const std::string& inode, const std::string& owner)
@@ -231,54 +194,18 @@ void SimpleOst::releaseLock(const std::string& inode, const std::string& owner)
 bool SimpleOst::applyWrite(const msg::IoRequest &request, std::size_t io_size,
                            ExtentReservation* reservation)
 {
-  const bool had_previous_extent =
-      local_extents_.find(request.inode) != local_extents_.end();
-  std::size_t previous = 0;
-  if (const auto it = local_extents_.find(request.inode);
-      it != local_extents_.end()) {
-    previous = it->second;
-  }
-
-  // Capacity on a single OST must be accounted in OST-local bytes, not by
-  // file-global logical offset. The request offset is global file position and
-  // would massively overestimate per-OST usage for later stripes.
-  std::size_t new_total = std::max(previous, io_size);
-  if (new_total > previous) {
-    if (!reserve(new_total - previous))
-      return false;
-    local_extents_[request.inode] = new_total;
-    if (reservation != nullptr) {
-      reservation->had_previous_extent = had_previous_extent;
-      reservation->previous_extent_bytes = previous;
-      reservation->new_extent_bytes = new_total;
-    }
-    return true;
-  }
-  if (new_total < previous) {
-    release(previous - new_total);
-    local_extents_[request.inode] = new_total;
-  } else {
-    local_extents_[request.inode] = new_total;
-  }
-  if (reservation != nullptr) {
-    reservation->had_previous_extent = had_previous_extent;
-    reservation->previous_extent_bytes = previous;
-    reservation->new_extent_bytes = new_total;
-  }
+  if (!reserve(io_size))
+    return false;
+  if (reservation != nullptr)
+    reservation->reserved_bytes = io_size;
   return true;
 }
 
 void SimpleOst::rollbackWrite(const msg::IoRequest& request,
                               const ExtentReservation& reservation)
 {
-  if (reservation.new_extent_bytes > reservation.previous_extent_bytes)
-    release(reservation.new_extent_bytes - reservation.previous_extent_bytes);
-
-  if (reservation.had_previous_extent) {
-    local_extents_[request.inode] = reservation.previous_extent_bytes;
-  } else {
-    local_extents_.erase(request.inode);
-  }
+  (void)request;
+  release(reservation.reserved_bytes);
 }
 
 double SimpleOst::performIo(std::size_t io_size, bool is_write) const

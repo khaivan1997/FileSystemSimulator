@@ -11,6 +11,8 @@
 #include <utility>
 #include <vector>
 
+#include "metadata.hpp"
+
 namespace sim::fs::lustre_sim::msg {
 
 struct IoRequest : public sim::core::MessagePayload {
@@ -105,98 +107,28 @@ struct RespIoDone : public sim::core::MessagePayload {
   std::size_t payload_size_bytes() const override { return bytes_transferred; }
 };
 
-struct ReqReclaimInode : public sim::core::MessagePayload {
-  std::string inode;
+struct ReqReclaimExtent : public sim::core::MessagePayload {
   std::string ost_name;
+  std::size_t extent_bytes{0};
   std::string reason;
 
-  ReqReclaimInode(std::string inode_in, std::string ost_name_in,
-                  std::string reason_in = {})
-      : inode(std::move(inode_in)), ost_name(std::move(ost_name_in)),
+  ReqReclaimExtent(std::string ost_name_in, std::size_t extent_bytes_in,
+                   std::string reason_in = {})
+      : ost_name(std::move(ost_name_in)), extent_bytes(extent_bytes_in),
         reason(std::move(reason_in)) {}
 
   std::unique_ptr<sim::core::MessagePayload> clone() const override {
-    return std::make_unique<ReqReclaimInode>(*this);
+    return std::make_unique<ReqReclaimExtent>(*this);
   }
 
-  std::string_view type_name() const override { return "ReqReclaimInode"; }
+  std::string_view type_name() const override { return "ReqReclaimExtent"; }
 
   std::string debug_string() const override {
     std::ostringstream oss;
-    oss << "ReqReclaimInode{inode=" << inode << ", ost=" << ost_name;
-    if (!reason.empty())
-      oss << ", reason=" << reason;
-    oss << '}';
-    return oss.str();
-  }
-};
-
-struct ReqSetInodeExtent : public sim::core::MessagePayload {
-  std::string inode;
-  std::string ost_name;
-  std::size_t extent_bytes{0};
-  std::string reason;
-  std::string reply_mailbox;
-  std::uint64_t migration_id{0};
-
-  ReqSetInodeExtent(std::string inode_in, std::string ost_name_in,
-                    std::size_t extent_bytes_in, std::string reason_in = {},
-                    std::string reply_mailbox_in = {},
-                    std::uint64_t migration_id_in = 0)
-      : inode(std::move(inode_in)), ost_name(std::move(ost_name_in)),
-        extent_bytes(extent_bytes_in), reason(std::move(reason_in)),
-        reply_mailbox(std::move(reply_mailbox_in)),
-        migration_id(migration_id_in) {}
-
-  std::unique_ptr<sim::core::MessagePayload> clone() const override {
-    return std::make_unique<ReqSetInodeExtent>(*this);
-  }
-
-  std::string_view type_name() const override { return "ReqSetInodeExtent"; }
-
-  std::string debug_string() const override {
-    std::ostringstream oss;
-    oss << "ReqSetInodeExtent{inode=" << inode << ", ost=" << ost_name
+    oss << "ReqReclaimExtent{ost=" << ost_name
         << ", bytes=" << extent_bytes;
     if (!reason.empty())
       oss << ", reason=" << reason;
-    if (!reply_mailbox.empty())
-      oss << ", reply_mailbox=" << reply_mailbox;
-    if (migration_id != 0)
-      oss << ", migration_id=" << migration_id;
-    oss << '}';
-    return oss.str();
-  }
-};
-
-struct RespSetInodeExtent : public sim::core::MessagePayload {
-  bool success{false};
-  std::string inode;
-  std::string ost_name;
-  std::size_t extent_bytes{0};
-  std::string detail;
-  std::uint64_t migration_id{0};
-
-  RespSetInodeExtent(bool success_in, std::string inode_in,
-                     std::string ost_name_in, std::size_t extent_bytes_in,
-                     std::string detail_in = {}, std::uint64_t migration_id_in = 0)
-      : success(success_in), inode(std::move(inode_in)),
-        ost_name(std::move(ost_name_in)), extent_bytes(extent_bytes_in),
-        detail(std::move(detail_in)), migration_id(migration_id_in) {}
-
-  std::unique_ptr<sim::core::MessagePayload> clone() const override {
-    return std::make_unique<RespSetInodeExtent>(*this);
-  }
-
-  std::string_view type_name() const override { return "RespSetInodeExtent"; }
-
-  std::string debug_string() const override {
-    std::ostringstream oss;
-    oss << "RespSetInodeExtent{success=" << std::boolalpha << success
-        << ", inode=" << inode << ", ost=" << ost_name
-        << ", bytes=" << extent_bytes << ", detail=" << detail;
-    if (migration_id != 0)
-      oss << ", migration_id=" << migration_id;
     oss << '}';
     return oss.str();
   }
@@ -252,18 +184,23 @@ struct ReqServerMigratePlan : public sim::core::MessagePayload {
 };
 
 struct RespServerMigratePlan : public sim::core::MessagePayload {
+  using ExtentReport = LayoutFailure::ExtentReport;
+
   bool success{false};
   std::string inode;
   std::uint64_t migration_id{0};
   std::size_t bytes_moved{0};
   std::string detail;
+  std::vector<ExtentReport> completed_target_extents;
 
   RespServerMigratePlan(bool success_in, std::string inode_in,
                         std::uint64_t migration_id_in,
-                        std::size_t bytes_moved_in, std::string detail_in = {})
+                        std::size_t bytes_moved_in, std::string detail_in = {},
+                        std::vector<ExtentReport> completed_target_extents_in = {})
       : success(success_in), inode(std::move(inode_in)),
         migration_id(migration_id_in), bytes_moved(bytes_moved_in),
-        detail(std::move(detail_in)) {}
+        detail(std::move(detail_in)),
+        completed_target_extents(std::move(completed_target_extents_in)) {}
 
   std::unique_ptr<sim::core::MessagePayload> clone() const override {
     return std::make_unique<RespServerMigratePlan>(*this);
@@ -275,7 +212,9 @@ struct RespServerMigratePlan : public sim::core::MessagePayload {
     std::ostringstream oss;
     oss << "RespServerMigratePlan{success=" << std::boolalpha << success
         << ", inode=" << inode << ", migration_id=" << migration_id
-        << ", bytes_moved=" << bytes_moved << ", detail=" << detail << '}';
+        << ", bytes_moved=" << bytes_moved << ", detail=" << detail
+        << ", completed_target_extents=" << completed_target_extents.size()
+        << '}';
     return oss.str();
   }
 };

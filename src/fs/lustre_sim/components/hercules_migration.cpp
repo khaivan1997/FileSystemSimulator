@@ -43,18 +43,6 @@ MdsActor::HerculesMdsSession::HerculesMdsSession(
       target_layout_(std::move(target_layout)) {}
 
 bool MdsActor::HerculesMdsSession::initialize(std::string &detail) {
-  auto append_extent = [](std::unordered_map<std::string, std::size_t> &extents,
-                          const msg::FileLayout::Stripe &stripe) {
-    if (stripe.ost_name.empty())
-      return;
-    extents[stripe.ost_name] += stripe.extent_bytes;
-  };
-
-  for (const auto &stripe : source_layout_.stripes)
-    append_extent(final_source_extents_, stripe);
-  for (const auto &stripe : target_layout_.stripes)
-    append_extent(final_target_extents_, stripe);
-
   for (const auto &dst : target_layout_.stripes) {
     if (dst.oss_mailbox.empty()) {
       detail = "target-oss-unresolved";
@@ -139,6 +127,9 @@ void MdsActor::HerculesMdsSession::onPlanAck(
           payload.detail.empty() ? "target-plan-failed" : payload.detail;
     }
   }
+  completed_target_extents_.insert(completed_target_extents_.end(),
+                                   payload.completed_target_extents.begin(),
+                                   payload.completed_target_extents.end());
 
   const bool all_acknowledged =
       std::all_of(target_plans_.begin(), target_plans_.end(),
@@ -217,29 +208,12 @@ void MdsActor::HerculesMdsSession::complete(bool success,
   }
 
   if (final_success) {
-    for (const auto &[source_ost, _] : final_source_extents_) {
-      if (final_target_extents_.count(source_ost) != 0)
-        continue;
-      const auto source_oss = resolveOssForOst(mds_.cached_table_, source_ost);
-      if (!source_oss.has_value())
-        continue;
-      auto reclaim = std::make_unique<msg::ReqReclaimInode>(
-          inode_, source_ost, "hercules-migrate-reclaim-source");
-      core::Message reclaim_msg{0, mds_.name(), *source_oss, std::move(reclaim)};
-      mds_.sendAsync(*source_oss, reclaim_msg);
-    }
+    mds_.dispatchReclaimForLayout(
+        request_id_, inode_, source_layout_, "hercules-migrate-reclaim-source");
   } else {
-    for (const auto &[target_ost, _] : final_target_extents_) {
-      if (final_source_extents_.count(target_ost) != 0)
-        continue;
-      const auto target_oss = resolveOssForOst(mds_.cached_table_, target_ost);
-      if (!target_oss.has_value())
-        continue;
-      auto reclaim = std::make_unique<msg::ReqReclaimInode>(
-          inode_, target_ost, "hercules-migrate-reclaim-target-on-failure");
-      core::Message reclaim_msg{0, mds_.name(), *target_oss, std::move(reclaim)};
-      mds_.sendAsync(*target_oss, reclaim_msg);
-    }
+    mds_.dispatchReclaimForExtents(
+        request_id_, inode_, completed_target_extents_,
+        "hercules-migrate-reclaim-target-on-failure");
   }
 
   auto resp = std::make_unique<msg::RespMigrateLayout>(
@@ -261,6 +235,7 @@ void HerculesTargetOssSession::handlePlanRequest(
   completed_read_chunks_ = 0;
   completed_write_chunks_ = 0;
   bytes_moved_ = 0;
+  completed_target_extents_.clear();
   failed_ = false;
   failure_detail_.clear();
   phase_ = Phase::AwaitReadResponses;
@@ -324,8 +299,9 @@ void HerculesTargetOssSession::startWritePhase(OssActor& oss) {
   for (const auto& stripe : target_layout_) {
     const std::uint64_t write_request_id = oss.nextHerculesIoRequestId();
     pending_writes_by_request_id_.emplace(
-        write_request_id, PendingWrite{static_cast<std::size_t>(stripe.stripe_index),
-                                       stripe.extent_bytes});
+        write_request_id,
+        PendingWrite{static_cast<std::size_t>(stripe.stripe_index),
+                     stripe.ost_name, stripe.extent_bytes});
     auto write_payload = std::make_unique<msg::IoRequest>(
         inode_, stripe.extent_bytes, msg::IoRequest::Operation::Write,
         stripe.ost_name, stripe.start_offset, 0,
@@ -382,6 +358,7 @@ bool HerculesTargetOssSession::handleWriteResponse(
   ++completed_write_chunks_;
   if (write_done.success) {
     bytes_moved_ += pending.bytes;
+    completed_target_extents_[pending.ost_name] += pending.bytes;
   } else {
     failed_ = true;
     if (failure_detail_.empty()) {
@@ -396,8 +373,13 @@ bool HerculesTargetOssSession::handleWriteResponse(
 void HerculesTargetOssSession::finalize(OssActor& oss, bool success,
                                         const std::string& detail) {
   phase_ = Phase::Completed;
+  std::vector<msg::RespServerMigratePlan::ExtentReport> completed_extents;
+  completed_extents.reserve(completed_target_extents_.size());
+  for (const auto& [ost_name, extent_bytes] : completed_target_extents_)
+    completed_extents.push_back({ost_name, extent_bytes});
   oss.sendServerMigratePlanResponse(reply_mailbox_, success, inode_, migration_id_,
-                                    bytes_moved_, detail);
+                                    bytes_moved_, detail,
+                                    std::move(completed_extents));
 }
 
 bool HerculesTargetOssSession::run(OssActor& oss, const core::Message& msg) {

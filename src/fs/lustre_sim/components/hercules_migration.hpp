@@ -31,6 +31,7 @@ private:
   };
   struct PendingWrite {
     std::size_t stripe_index{0};
+    std::string ost_name;
     std::size_t bytes{0};
   };
   enum class Phase { AwaitReadResponses, AwaitWriteResponses, Completed };
@@ -55,6 +56,7 @@ private:
   std::vector<msg::ReqServerMigratePlan::TargetStripe> target_layout_;
   std::unordered_map<std::uint64_t, PendingRead> pending_reads_by_request_id_;
   std::unordered_map<std::uint64_t, PendingWrite> pending_writes_by_request_id_;
+  std::unordered_map<std::string, std::size_t> completed_target_extents_;
 };
 
 class MdsActor::HerculesMdsSession {
@@ -109,8 +111,7 @@ private:
   bool any_plan_failed_{false};
   std::string first_failure_detail_;
   Phase phase_{Phase::AwaitPlanAck};
-  std::unordered_map<std::string, std::size_t> final_source_extents_;
-  std::unordered_map<std::string, std::size_t> final_target_extents_;
+  std::vector<msg::LayoutFailure::ExtentReport> completed_target_extents_;
 };
 
 } // namespace sim::fs::lustre_sim

@@ -70,11 +70,18 @@ int ElastiSimRunner::run(int argc, char *argv[]) {
   const auto default_platform =
       (repo_root / "config" / "integrated" / "cluster_star.xml").lexically_normal();
   const auto platform_path = resolve_platform_path(default_platform);
+  const std::string platform_path_string = platform_path.string();
+  SIM_LOG_INFO("ElastiSimRunner", "loading platform path=%s exists=%s",
+               platform_path_string.c_str(),
+               std::filesystem::exists(platform_path) ? "true" : "false");
   if (!std::filesystem::exists(platform_path)) {
     std::cerr << "[WARN] Integrated platform file not found at " << platform_path
               << "\n";
   }
-  engine.load_platform(platform_path.string());
+  engine.load_platform(platform_path_string);
+  const std::size_t loaded_host_count = engine.get_all_hosts().size();
+  SIM_LOG_INFO("ElastiSimRunner", "platform loaded hosts=%zu",
+               loaded_host_count);
   if (lustre_enabled) {
     sim::core::events::publish_annotation("BasicLustre", "PlatformLoaded",
                                           platform_path.string());

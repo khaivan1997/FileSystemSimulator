@@ -259,16 +259,23 @@ struct ReqRevokeMetadata : core::MessagePayload {
 };
 
 struct LayoutFailure : core::MessagePayload {
+  struct ExtentReport {
+    std::string ost_name;
+    std::size_t extent_bytes{0};
+  };
+
   std::string inode;
   std::string ost_name;
   std::string detail;
   std::uint64_t write_attempt_token{0};
+  std::vector<ExtentReport> completed_target_extents;
 
   LayoutFailure(std::string inode_in, std::string ost_in, std::string detail_in,
-                std::uint64_t write_attempt_token_in = 0)
+                std::uint64_t write_attempt_token_in = 0,
+                std::vector<ExtentReport> completed_target_extents_in = {})
       : inode(std::move(inode_in)), ost_name(std::move(ost_in)),
-        detail(std::move(detail_in)),
-        write_attempt_token(write_attempt_token_in) {}
+        detail(std::move(detail_in)), write_attempt_token(write_attempt_token_in),
+        completed_target_extents(std::move(completed_target_extents_in)) {}
 
   std::unique_ptr<MessagePayload> clone() const override {
     return std::make_unique<LayoutFailure>(*this);
@@ -280,7 +287,9 @@ struct LayoutFailure : core::MessagePayload {
     std::ostringstream oss;
     oss << "LayoutFailure{inode=" << inode << ", ost=" << ost_name
         << ", detail=" << detail
-        << ", write_attempt_token=" << write_attempt_token << '}';
+        << ", write_attempt_token=" << write_attempt_token
+        << ", completed_target_extents=" << completed_target_extents.size()
+        << '}';
     return oss.str();
   }
 };
