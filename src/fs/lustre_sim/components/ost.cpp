@@ -165,7 +165,8 @@ core::Message SimpleOst::finishIo(PreparedIo&& prepared, double duration_seconds
   auto payload = std::make_unique<msg::RespIoDone>(
       success, prepared.request.inode, bytes, std::move(detail), used_bytes(),
       capacity_bytes(), prepared.request.stripe_index,
-      prepared.request.write_attempt_token, duration_seconds);
+      prepared.request.write_attempt_token, duration_seconds,
+      prepared.request.op == msg::IoRequest::Operation::Read);
   return {0, name(), "", std::move(payload)};
 }
 

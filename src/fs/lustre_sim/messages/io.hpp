@@ -73,16 +73,17 @@ struct RespIoDone : public sim::core::MessagePayload {
   std::size_t stripe_index{0};
   std::uint64_t write_attempt_token{0};
   double disk_duration_seconds{0.0};
+  bool carries_read_data{false};
 
   RespIoDone(bool success_in, std::string inode_in, std::size_t bytes_in, std::string detail_in,
              std::size_t used_in, std::size_t capacity_in,
              std::size_t stripe_index_in, std::uint64_t write_attempt_token_in = 0,
-             double duration_in = 0.0)
+             double duration_in = 0.0, bool carries_read_data_in = false)
       : success(success_in), inode(std::move(inode_in)), bytes_transferred(bytes_in),
         detail(std::move(detail_in)), used_bytes(used_in),
         capacity_bytes(capacity_in), stripe_index(stripe_index_in),
         write_attempt_token(write_attempt_token_in),
-        disk_duration_seconds(duration_in) {}
+        disk_duration_seconds(duration_in), carries_read_data(carries_read_data_in) {}
 
   std::unique_ptr<sim::core::MessagePayload> clone() const override {
     return std::make_unique<RespIoDone>(*this);
@@ -104,7 +105,9 @@ struct RespIoDone : public sim::core::MessagePayload {
     return oss.str();
   }
 
-  std::size_t payload_size_bytes() const override { return bytes_transferred; }
+  std::size_t payload_size_bytes() const override {
+    return carries_read_data ? bytes_transferred : 0;
+  }
 };
 
 struct ReqReclaimExtent : public sim::core::MessagePayload {
