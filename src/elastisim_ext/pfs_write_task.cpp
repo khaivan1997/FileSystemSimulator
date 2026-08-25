@@ -20,7 +20,7 @@
  * =============================================================================
  */
 
-#include "tasks/PfsWriteTask.h"
+#include "PfsWriteTask.h"
 
 #include "Job.h"
 #include "Node.h"
@@ -81,38 +81,60 @@ PfsWriteTask::executeAsync(const Node *node, const Job *job,
 
   if (ioSizes[rank] > 0) {
     const std::string job_id = std::to_string(job->getId());
-    const std::string inode = "job-" + job_id + "-rank-" + std::to_string(rank);
+    const auto &ov = overrides();
+    // Use explicit inode if provided in the workload, else fall back to the
+    // per-rank generated identity.
+    const std::string inode =
+        ov.inode && !ov.inode->empty()
+            ? *ov.inode
+            : "job-" + job_id + "-rank-" + std::to_string(rank);
     const std::string actor_name = node->getHostName();
+
+    // mode selects the operation: Normal -> plain write; Migrate/Hercules turn
+    // this task into a layout migration of the target inode using the matching
+    // migration strategy.
+    const bool migrate = ov.mode == sim::elastisim_ext::PfsMode::Migrate ||
+                         ov.mode == sim::elastisim_ext::PfsMode::Hercules;
+    const std::string op_label = migrate ? "Migrate" : "Write";
 
     // Publish I/O start event
     sim::core::events::EventBus::instance()
         .emplace<sim::core::events::JobEvent>(
             actor_name, job_id, sim::core::events::JobEvent::Phase::IoStart,
-            "Write " + std::to_string(ioSizes[rank]) + " bytes from rank " +
+            op_label + " " + std::to_string(ioSizes[rank]) + " bytes from rank " +
                 std::to_string(rank));
 
     ElastiSimIoDescriptor descriptor;
-    descriptor.op = IoOperation::Write;
+    descriptor.op = migrate ? IoOperation::Migrate : IoOperation::Write;
+    descriptor.migration_strategy =
+        ov.mode == sim::elastisim_ext::PfsMode::Hercules
+            ? sim::fs::lustre_sim::msg::MigrationStrategy::Hercules
+            : sim::fs::lustre_sim::msg::MigrationStrategy::Normal;
     descriptor.inode = inode;
     descriptor.bytes = static_cast<std::size_t>(ioSizes[rank]);
     descriptor.job_id = job_id;
     descriptor.node_name = actor_name;
+    // Optional explicit stripe placement from the workload.
+    for (const auto &stripe : ov.requested_layout) {
+      descriptor.requested_layout.push_back(
+          {stripe.ost_name, stripe.extent_bytes});
+    }
 
     sim::core::events::publish_annotation(
         actor_name, "ElastiSimIoStart",
-        "job=" + job_id + " inode=" + inode + " op=Write bytes=" +
+        "job=" + job_id + " inode=" + inode + " op=" + op_label + " bytes=" +
             std::to_string(descriptor.bytes));
 
     SIM_LOG_INFO(
         actor_name,
-        "PfsWriteTask rank=%d submitting async write inode=%s bytes=%zu", rank,
-        inode.c_str(), descriptor.bytes);
+        "PfsWriteTask rank=%d submitting async %s inode=%s bytes=%zu", rank,
+        op_label.c_str(), inode.c_str(), descriptor.bytes);
     const auto handle = ElastiSimClient::instance().performIoAsync(
-        descriptor, [actor_name, job_id, inode,
+        descriptor, [actor_name, job_id, inode, op_label,
                      bytes = descriptor.bytes](const auto &record) {
           sim::core::events::EventBus::instance()
               .emplace<sim::core::events::IoCorrelationEvent>(
-                  actor_name, job_id, inode, bytes, "Write", record.success,
+                  actor_name, job_id, inode, bytes, op_label, record.success,
                   record.duration_seconds);
           sim::core::events::EventBus::instance()
               .emplace<sim::core::events::JobEvent>(

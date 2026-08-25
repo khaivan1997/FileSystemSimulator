@@ -17,7 +17,8 @@ class HerculesTargetOssSession {
 public:
   HerculesTargetOssSession() = default;
 
-  void handlePlanRequest(OssActor& oss, const msg::ReqServerMigratePlan& migrate_req);
+  void handlePlanRequest(OssActor& oss, const std::string& reply_mailbox,
+                         const msg::ReqServerMigratePlan& migrate_req);
   bool run(OssActor& oss, const core::Message& msg);
   // Target-side writes are started asynchronously on the same OSS and complete
   // as self-addressed RespIoDone mailbox events (event-loop hop, no inter-host
@@ -40,7 +41,7 @@ private:
   void finalize(OssActor& oss, bool success, const std::string& detail);
 
   std::string inode_;
-  std::string mds_mailbox_;
+  std::string reply_mailbox_;
   std::uint64_t migration_id_{0};
   std::size_t expected_chunks_{0}; // read-phase expected completions
   std::size_t expected_writes_{0};

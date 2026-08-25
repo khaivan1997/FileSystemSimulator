@@ -20,7 +20,7 @@
  * =============================================================================
  */
 
-#include "tasks/PfsReadTask.h"
+#include "PfsReadTask.h"
 
 #include "Job.h"
 #include "Node.h"
@@ -77,7 +77,13 @@ PfsReadTask::executeAsync(const Node *node, const Job *job,
 
   if (ioSizes[rank] > 0) {
     const std::string job_id = std::to_string(job->getId());
-    const std::string inode = "job-" + job_id + "-rank-" + std::to_string(rank);
+    const auto &ov = overrides();
+    // Use explicit inode if provided in the workload, else fall back to the
+    // per-rank generated identity.
+    const std::string inode =
+        ov.inode && !ov.inode->empty()
+            ? *ov.inode
+            : "job-" + job_id + "-rank-" + std::to_string(rank);
     const std::string actor_name = node->getHostName();
 
     // Publish I/O start event
@@ -93,6 +99,12 @@ PfsReadTask::executeAsync(const Node *node, const Job *job,
     descriptor.bytes = static_cast<std::size_t>(ioSizes[rank]);
     descriptor.job_id = job_id;
     descriptor.node_name = actor_name;
+    // Optional explicit stripe placement from the workload (mode/hercules is
+    // ignored for reads; the parser rejects hercules on read tasks).
+    for (const auto &stripe : ov.requested_layout) {
+      descriptor.requested_layout.push_back(
+          {stripe.ost_name, stripe.extent_bytes});
+    }
 
     sim::core::events::publish_annotation(
         actor_name, "ElastiSimIoStart",

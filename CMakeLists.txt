@@ -79,7 +79,6 @@ set(ELASTISIM_SOURCES
   ${ELASTISIM_SOURCE_DIR}/src/software/Job.cpp
   ${ELASTISIM_SOURCE_DIR}/src/system/Scheduler.cpp
   ${ELASTISIM_SOURCE_DIR}/src/system/Node.cpp
-  ${ELASTISIM_SOURCE_DIR}/src/util/Utility.cpp
   ${ELASTISIM_SOURCE_DIR}/src/system/PeriodicInvoker.cpp
   ${ELASTISIM_SOURCE_DIR}/src/software/Workload.cpp
   ${ELASTISIM_SOURCE_DIR}/src/system/PlatformManager.cpp
@@ -125,3 +124,16 @@ target_link_libraries(elastisim_components PUBLIC ${SimGrid_LIBRARY} ${ZMQ_LIBRA
 target_compile_features(elastisim_components PUBLIC cxx_std_23)
 
 target_link_libraries(FileSystemSimulator PRIVATE elastisim_components)
+
+# Patched ElastiSim headers (e.g. PfsReadTask.h / PfsWriteTask.h) live in
+# src/elastisim_ext and must be found BEFORE the upstream ones in
+# external/elastisim/src/tasks so the extended task classes are used.
+target_include_directories(FileSystemSimulator BEFORE PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/elastisim_ext)
+
+# The patched parser is the only translation unit pulling in third-party exprtk,
+# whose legacy templates trip a default-error diagnostic on newer Clang. Scope
+# the suppression to this file so the rest of the build stays strict.
+set_source_files_properties(
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/elastisim_ext/utility.cpp
+  PROPERTIES COMPILE_OPTIONS "-Wno-missing-template-arg-list-after-template-kw")

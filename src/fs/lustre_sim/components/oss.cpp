@@ -216,7 +216,7 @@ bool OssActor::handleServerMigratePlanRequest(const core::Message& msg) {
     return false;
   const std::string plan_key = planKey(migrate_plan->migration_id, migrate_plan->inode);
   if (active_hercules_target_plans_.count(plan_key) != 0) {
-    sendServerMigratePlanResponse(migrate_plan->mds_mailbox, false, migrate_plan->inode,
+    sendServerMigratePlanResponse(msg.src, false, migrate_plan->inode,
                                   migrate_plan->migration_id, 0,
                                   "plan-already-active");
     return true;
@@ -226,7 +226,7 @@ bool OssActor::handleServerMigratePlanRequest(const core::Message& msg) {
       active_hercules_target_plans_.emplace(plan_key, HerculesTargetOssSession{});
   if (!inserted)
     return true;
-  it->second.handlePlanRequest(*this, *migrate_plan);
+  it->second.handlePlanRequest(*this, msg.src, *migrate_plan);
   return true;
 }
 

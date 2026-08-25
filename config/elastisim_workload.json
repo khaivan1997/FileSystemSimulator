@@ -92,6 +92,76 @@
           "pattern": "all_ranks"
         }
       ]
+    },
+    {
+      "iterations": 1,
+      "barrier": true,
+      "tasks": [
+        {
+          "type": "pfs_write",
+          "name": "RW create on requested layout A",
+          "pattern": "root_only",
+          "bytes": 1073741824,
+          "mode": "write",
+          "requestLayouts": [
+            { "size": 536870912, "ostname": "OST_1_1" },
+            { "size": 536870912, "ostname": "OST_2_1" }
+          ]
+        },
+        {
+          "type": "pfs_read",
+          "name": "RW read layout A",
+          "pattern": "root_only",
+          "bytes": 1073741824
+        },
+        {
+          "type": "pfs_write",
+          "name": "RW rewrite same inode",
+          "pattern": "root_only",
+          "bytes": 268435456,
+          "mode": "write"
+        },
+        {
+          "type": "pfs_read",
+          "name": "RW read after rewrite",
+          "pattern": "root_only",
+          "bytes": 268435456
+        },
+        {
+          "type": "pfs_write",
+          "name": "RW normal migration to layout B",
+          "pattern": "root_only",
+          "bytes": 1073741824,
+          "mode": "migrate",
+          "requestLayouts": [
+            { "size": 536870912, "ostname": "OST_1_2" },
+            { "size": 536870912, "ostname": "OST_1_3" }
+          ]
+        },
+        {
+          "type": "pfs_read",
+          "name": "RW read after normal migration",
+          "pattern": "root_only",
+          "bytes": 1073741824
+        },
+        {
+          "type": "pfs_write",
+          "name": "RW hercules migration to layout C",
+          "pattern": "root_only",
+          "bytes": 1073741824,
+          "mode": "hercules",
+          "requestLayouts": [
+            { "size": 536870912, "ostname": "OST_1_4" },
+            { "size": 536870912, "ostname": "OST_2_2" }
+          ]
+        },
+        {
+          "type": "pfs_read",
+          "name": "RW final read after hercules migration",
+          "pattern": "root_only",
+          "bytes": 1073741824
+        }
+      ]
     }
   ]
 }

@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <inttypes.h>
 
+XBT_LOG_EXTERNAL_DEFAULT_CATEGORY(fs_mds);
+
 namespace sim::fs::lustre_sim {
 namespace {
 
@@ -249,9 +251,10 @@ void MdsActor::HerculesMdsSession::complete(bool success,
 }
 
 void HerculesTargetOssSession::handlePlanRequest(
-    OssActor &oss, const msg::ReqServerMigratePlan &migrate_req) {
+    OssActor &oss, const std::string &reply_mailbox,
+    const msg::ReqServerMigratePlan &migrate_req) {
   inode_ = migrate_req.inode;
-  mds_mailbox_ = migrate_req.mds_mailbox;
+  reply_mailbox_ = reply_mailbox;
   migration_id_ = migrate_req.migration_id;
   expected_chunks_ = 0;
   expected_writes_ = 0;
@@ -393,7 +396,7 @@ bool HerculesTargetOssSession::handleWriteResponse(
 void HerculesTargetOssSession::finalize(OssActor& oss, bool success,
                                         const std::string& detail) {
   phase_ = Phase::Completed;
-  oss.sendServerMigratePlanResponse(mds_mailbox_, success, inode_, migration_id_,
+  oss.sendServerMigratePlanResponse(reply_mailbox_, success, inode_, migration_id_,
                                     bytes_moved_, detail);
 }
 
