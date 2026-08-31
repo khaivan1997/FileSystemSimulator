@@ -699,7 +699,7 @@ void AutoSimulatedClient::dispatchNormalMigrationWrites() {
     auto payload = std::make_unique<msg::IoRequest>(
         migration_shadow_inode_, target.extent_bytes,
         msg::IoRequest::Operation::Write, target.ost_name, target.start_offset,
-        params_.migration_target_stripes, target_idx, write_attempt_token_);
+        params_.preferred_oss_count, target_idx, write_attempt_token_);
     core::Message write_msg{session_id_, "", target.oss_mailbox, std::move(payload)};
     enqueue(std::move(write_msg));
     migration_new_chunk_states_[target_idx] = NewChunkWriteState::InProgress;
@@ -885,9 +885,7 @@ void AutoSimulatedClient::handleMigrationWriteAck(const msg::RespIoDone& io) {
 }
 
 void AutoSimulatedClient::startHerculesMigration() {
-  const std::size_t target_oss_count =
-      params_.migration_target_stripes > 0 ? params_.migration_target_stripes
-                                           : params_.preferred_oss_count;
+  const std::size_t target_oss_count = params_.preferred_oss_count;
   auto payload = std::make_unique<msg::ReqMigrateLayout>(
       migration_source_inode_, target_oss_count, params_.migration_chunk_size_bytes,
       msg::MigrationStrategy::Hercules);
@@ -897,10 +895,7 @@ void AutoSimulatedClient::startHerculesMigration() {
 }
 
 void AutoSimulatedClient::startNormalMigration() {
-  // MetadataRequest.preferred_oss_count is an OSS-selection cap (not exact stripe count).
-  const std::size_t target_oss_count =
-      params_.migration_target_stripes > 0 ? params_.migration_target_stripes
-                                           : params_.preferred_oss_count;
+  const std::size_t target_oss_count = params_.preferred_oss_count;
   migration_phase_ = MigrationPhase::AwaitShadowMetadata;
   requestMetadataForPath(file_path_ + ":shadow", true, migration_total_bytes_,
                          target_oss_count, params_.requested_layout);

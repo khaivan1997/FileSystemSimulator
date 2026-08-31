@@ -46,6 +46,8 @@ enum class PfsMode { Normal, Migrate, Hercules };
 
 struct PfsRequestOverrides {
   std::optional<std::string> inode;
+  // 0 means no session timeout; no implicit fallback is applied.
+  double session_timeout_seconds{0.0};
   std::vector<PfsRequestedStripe> requested_layout;
   PfsMode mode{PfsMode::Normal};
 };

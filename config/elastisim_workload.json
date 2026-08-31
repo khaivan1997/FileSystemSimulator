@@ -102,7 +102,6 @@
           "name": "RW create on requested layout A",
           "pattern": "root_only",
           "bytes": 1073741824,
-          "mode": "write",
           "requestLayouts": [
             { "size": 536870912, "ostname": "OST_1_1" },
             { "size": 536870912, "ostname": "OST_2_1" }
@@ -118,8 +117,7 @@
           "type": "pfs_write",
           "name": "RW rewrite same inode",
           "pattern": "root_only",
-          "bytes": 268435456,
-          "mode": "write"
+          "bytes": 268435456
         },
         {
           "type": "pfs_read",

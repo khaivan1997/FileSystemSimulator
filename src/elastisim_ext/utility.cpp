@@ -195,7 +195,8 @@ std::map<std::string, std::string> Utility::readStringMap(nlohmann::json jsonMap
 namespace {
 
 // -----------------------------------------------------------------------------
-// EXTENSION: parse the extra PFS task parameters (inode, requestLayouts, mode)
+// EXTENSION: parse the extra PFS task parameters (inode, requestLayouts,
+// migration mode, and sessionTimeoutSeconds)
 // that our Lustre integration understands. See src/elastisim_ext/pfs_task_ext.hpp.
 // -----------------------------------------------------------------------------
 sim::elastisim_ext::PfsRequestOverrides readPfsOverrides(const nlohmann::json& jsonTask, bool isWrite) {
@@ -205,6 +206,17 @@ sim::elastisim_ext::PfsRequestOverrides readPfsOverrides(const nlohmann::json& j
 		std::string inode = jsonTask["inode"];
 		if (!inode.empty()) {
 			overrides.inode = std::move(inode);
+		}
+	}
+
+	if (jsonTask.contains("sessionTimeoutSeconds")) {
+		const auto& timeout = jsonTask["sessionTimeoutSeconds"];
+		if (!timeout.is_number()) {
+			xbt_die("sessionTimeoutSeconds must be a number");
+		}
+		overrides.session_timeout_seconds = timeout.get<double>();
+		if (overrides.session_timeout_seconds < 0.0) {
+			xbt_die("sessionTimeoutSeconds must be non-negative");
 		}
 	}
 
@@ -227,26 +239,24 @@ sim::elastisim_ext::PfsRequestOverrides readPfsOverrides(const nlohmann::json& j
 		}
 	}
 
-	if (jsonTask.contains("mode") && jsonTask["mode"].is_string()) {
-		std::string mode = jsonTask["mode"];
-		std::transform(mode.begin(), mode.end(), mode.begin(),
-					   [](unsigned char c) { return std::tolower(c); });
-		if (mode == "hercules") {
-			if (!isWrite) {
-				xbt_die("mode 'hercules' (migration) is only valid on pfs_write tasks");
-			}
-			overrides.mode = sim::elastisim_ext::PfsMode::Hercules;
-		} else if (mode == "migrate") {
-			if (!isWrite) {
-				xbt_die("mode 'migrate' is only valid on pfs_write tasks");
-			}
-			overrides.mode = sim::elastisim_ext::PfsMode::Migrate;
-		} else if (mode == "normal" || mode == "read" || mode == "write" || mode.empty()) {
-			// read/write are implied by the task type and ignored here.
-			overrides.mode = sim::elastisim_ext::PfsMode::Normal;
-		} else {
-			xbt_die("Invalid mode '%s' (expected normal, migrate or hercules)", mode.c_str());
-		}
+	if (!jsonTask.contains("mode"))
+		return overrides;
+	if (!jsonTask["mode"].is_string())
+		xbt_die("mode must be a string ('migrate' or 'hercules')");
+
+	std::string mode = jsonTask["mode"];
+	std::transform(mode.begin(), mode.end(), mode.begin(),
+				   [](unsigned char c) { return std::tolower(c); });
+	if (mode.empty())
+		return overrides;
+	if (!isWrite)
+		xbt_die("mode is only valid on pfs_write tasks");
+	if (mode == "migrate") {
+		overrides.mode = sim::elastisim_ext::PfsMode::Migrate;
+	} else if (mode == "hercules") {
+		overrides.mode = sim::elastisim_ext::PfsMode::Hercules;
+	} else {
+		xbt_die("Invalid mode '%s' (expected migrate or hercules)", mode.c_str());
 	}
 
 	return overrides;

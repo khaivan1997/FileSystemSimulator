@@ -18,7 +18,7 @@ inline constexpr std::string_view OSS_MAILBOX_PREFIX = "OSS_";
 inline constexpr std::string_view OST_NAME_PREFIX = "OST_";
 
 inline constexpr double MGS_BROADCAST_INTERVAL_SECONDS = 1e9;
-inline constexpr double OSS_STATUS_UPDATE_INTERVAL_SECONDS = 1e9;
+inline constexpr double OSS_STATUS_UPDATE_INTERVAL_SECONDS = 60.0;
 
 // Common OSS/OST I/O status/detail strings.
 inline constexpr std::string_view IO_STATUS_UNSUPPORTED_REQUEST =

@@ -72,7 +72,6 @@ build_session_config(const sim::integration::ElastiSimIoDescriptor &descriptor,
   session_config.preferred_oss_count = descriptor.preferred_oss_count;
   session_config.io_size_bytes = descriptor.bytes;
   session_config.metadata_size_bytes = descriptor.bytes;
-  session_config.migration_target_stripes = descriptor.migration_target_stripes;
   session_config.migration_chunk_size_bytes =
       descriptor.migration_chunk_size_bytes;
   session_config.requested_layout = descriptor.requested_layout;
@@ -86,14 +85,13 @@ build_session_config(const sim::integration::ElastiSimIoDescriptor &descriptor,
     session_config.write_lock = false;
     session_config.io_mode = sim::fs::lustre_sim::ClientIoMode::Read;
   }
-  session_config.session_timeout_seconds =
-      sim::fs::lustre_sim::kDefaultSessionTimeoutSeconds;
+  session_config.session_timeout_seconds = descriptor.session_timeout_seconds;
   session_config.session_target = 1;
   session_config.job_id = descriptor.job_id; // Propagate job_id for jobstats
   SIM_LOG_DEBUG("ElastiSimClient",
-                "build_session_config op=%s inode=%s bytes=%zu migration_target_stripes=%zu migration_chunk=%zu migration_strategy=%s",
+                "build_session_config op=%s inode=%s bytes=%zu preferred_oss_count=%zu migration_chunk=%zu migration_strategy=%s",
                 op_to_string(descriptor.op), descriptor.inode.c_str(),
-                descriptor.bytes, descriptor.migration_target_stripes,
+                descriptor.bytes, descriptor.preferred_oss_count,
                 descriptor.migration_chunk_size_bytes,
                 sim::fs::lustre_sim::msg::to_string(
                     descriptor.migration_strategy));
@@ -212,7 +210,7 @@ private:
         descriptor.inode, descriptor.migration_strategy);
     SIM_LOG_INFO(name(),
                  "ElastiSimClientWorker startSession id=%" PRIu64
-                 " op=%s inode=%s bytes=%zu preferred_oss_count=%zu migration_target_stripes=%zu mds=%s completion=%s",
+                 " op=%s inode=%s bytes=%zu preferred_oss_count=%zu mds=%s completion=%s",
                  id,
                  descriptor.op == IoOperation::Write
                      ? "write"
@@ -220,7 +218,6 @@ private:
                                                              : "read",
                  descriptor.inode.c_str(), descriptor.bytes,
                  descriptor.preferred_oss_count,
-                 descriptor.migration_target_stripes,
                  session_config.mds_mailbox.c_str(),
                  completion_mailbox.c_str());
     const double request_start = simgrid::s4u::Engine::get_clock();
@@ -483,7 +480,7 @@ LustreRequestHandle ElastiSimClient::performIoAsync(
   const auto mailbox = completionMailbox(handle, descriptor.node_name);
   SIM_LOG_INFO("ElastiSimClient",
                "submit handle=%" PRIu64
-               " op=%s inode=%s bytes=%zu preferred_oss_count=%zu migration_target_stripes=%zu node=%s completion=%s",
+               " op=%s inode=%s bytes=%zu preferred_oss_count=%zu node=%s completion=%s",
                handle.id,
                descriptor.op == IoOperation::Write
                   ? "write"
@@ -491,7 +488,6 @@ LustreRequestHandle ElastiSimClient::performIoAsync(
                                                           : "read",
                descriptor.inode.c_str(), descriptor.bytes,
                descriptor.preferred_oss_count,
-               descriptor.migration_target_stripes,
                descriptor.node_name.c_str(), mailbox.c_str());
   if (on_complete) {
     std::lock_guard lock(mutex_);

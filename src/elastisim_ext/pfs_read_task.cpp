@@ -97,6 +97,7 @@ PfsReadTask::executeAsync(const Node *node, const Job *job,
     descriptor.op = IoOperation::Read;
     descriptor.inode = inode;
     descriptor.bytes = static_cast<std::size_t>(ioSizes[rank]);
+    descriptor.session_timeout_seconds = ov.session_timeout_seconds;
     descriptor.job_id = job_id;
     descriptor.node_name = actor_name;
     // Optional explicit stripe placement from the workload (mode/hercules is
