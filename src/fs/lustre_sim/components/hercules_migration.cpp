@@ -77,6 +77,16 @@ bool MdsActor::HerculesMdsSession::initialize(std::string &detail) {
 }
 
 void MdsActor::HerculesMdsSession::start() {
+  // Stage the target layout up front (grant-style reservation) so it counts
+  // toward OST capacity for the whole migration duration, before any write
+  // plans are dispatched. Committed on success, aborted on failure.
+  std::vector<sim::core::StripeRecord> staged_stripes;
+  staged_stripes.reserve(target_layout_.stripes.size());
+  for (const auto &stripe : target_layout_.stripes)
+    staged_stripes.push_back({stripe.ost_name, stripe.extent_bytes});
+  sim::core::MyDatabase::instance().stageLayout(inode_, owner_, staged_stripes,
+                                                0);
+
   if (target_plans_.empty()) {
     complete(true, "ok");
     return;
@@ -127,10 +137,6 @@ void MdsActor::HerculesMdsSession::onPlanAck(
           payload.detail.empty() ? "target-plan-failed" : payload.detail;
     }
   }
-  completed_target_extents_.insert(completed_target_extents_.end(),
-                                   payload.completed_target_extents.begin(),
-                                   payload.completed_target_extents.end());
-
   const bool all_acknowledged =
       std::all_of(target_plans_.begin(), target_plans_.end(),
                   [](const TargetPlan &p) { return p.acknowledged; });
@@ -191,15 +197,7 @@ void MdsActor::HerculesMdsSession::complete(bool success,
   }
 
   if (final_success) {
-    sim::core::FileRecord record{};
-    record.exists = true;
-    std::size_t total = 0;
-    for (const auto &stripe : target_layout_.stripes) {
-      record.stripes.push_back({stripe.ost_name, stripe.extent_bytes});
-      total += stripe.extent_bytes;
-    }
-    record.size_bytes = total;
-    sim::core::MyDatabase::instance().beginTxn(inode_, owner_, record, 0);
+    // Target layout was staged up front in start(); commit it now.
     if (!sim::core::MyDatabase::instance().commitTxn(inode_, owner_)) {
       sim::core::MyDatabase::instance().abortTxn(inode_, owner_);
       final_success = false;
@@ -207,13 +205,10 @@ void MdsActor::HerculesMdsSession::complete(bool success,
     }
   }
 
-  if (final_success) {
-    mds_.dispatchReclaimForLayout(
-        request_id_, inode_, source_layout_, "hercules-migrate-reclaim-source");
-  } else {
-    mds_.dispatchReclaimForExtents(
-        request_id_, inode_, completed_target_extents_,
-        "hercules-migrate-reclaim-target-on-failure");
+  if (!final_success) {
+    // Drop the staged target layout; committed source layout is untouched, so
+    // capacity self-corrects on the next derived-usage report cycle.
+    sim::core::MyDatabase::instance().abortTxn(inode_, owner_);
   }
 
   auto resp = std::make_unique<msg::RespMigrateLayout>(
@@ -222,6 +217,10 @@ void MdsActor::HerculesMdsSession::complete(bool success,
   core::Message response{request_id_, mds_.name(), client_mailbox_,
                          std::move(resp)};
   mds_.sendAsync(client_mailbox_, response);
+
+  // The MDS owns the exclusive lock for the whole migration; release it now that
+  // the migration has terminated (success or failure).
+  mds_.releaseLock(inode_, owner_);
 }
 
 void HerculesTargetOssSession::handlePlanRequest(
@@ -235,7 +234,6 @@ void HerculesTargetOssSession::handlePlanRequest(
   completed_read_chunks_ = 0;
   completed_write_chunks_ = 0;
   bytes_moved_ = 0;
-  completed_target_extents_.clear();
   failed_ = false;
   failure_detail_.clear();
   phase_ = Phase::AwaitReadResponses;
@@ -298,10 +296,8 @@ void HerculesTargetOssSession::startWritePhase(OssActor& oss) {
   phase_ = Phase::AwaitWriteResponses;
   for (const auto& stripe : target_layout_) {
     const std::uint64_t write_request_id = oss.nextHerculesIoRequestId();
-    pending_writes_by_request_id_.emplace(
-        write_request_id,
-        PendingWrite{static_cast<std::size_t>(stripe.stripe_index),
-                     stripe.ost_name, stripe.extent_bytes});
+    pending_writes_by_request_id_.emplace(write_request_id,
+                                          PendingWrite{stripe.extent_bytes});
     auto write_payload = std::make_unique<msg::IoRequest>(
         inode_, stripe.extent_bytes, msg::IoRequest::Operation::Write,
         stripe.ost_name, stripe.start_offset, 0,
@@ -358,7 +354,6 @@ bool HerculesTargetOssSession::handleWriteResponse(
   ++completed_write_chunks_;
   if (write_done.success) {
     bytes_moved_ += pending.bytes;
-    completed_target_extents_[pending.ost_name] += pending.bytes;
   } else {
     failed_ = true;
     if (failure_detail_.empty()) {
@@ -373,13 +368,8 @@ bool HerculesTargetOssSession::handleWriteResponse(
 void HerculesTargetOssSession::finalize(OssActor& oss, bool success,
                                         const std::string& detail) {
   phase_ = Phase::Completed;
-  std::vector<msg::RespServerMigratePlan::ExtentReport> completed_extents;
-  completed_extents.reserve(completed_target_extents_.size());
-  for (const auto& [ost_name, extent_bytes] : completed_target_extents_)
-    completed_extents.push_back({ost_name, extent_bytes});
   oss.sendServerMigratePlanResponse(reply_mailbox_, success, inode_, migration_id_,
-                                    bytes_moved_, detail,
-                                    std::move(completed_extents));
+                                    bytes_moved_, detail);
 }
 
 bool HerculesTargetOssSession::run(OssActor& oss, const core::Message& msg) {

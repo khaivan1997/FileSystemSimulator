@@ -40,7 +40,7 @@ public:
   void forEachRecord(Func &&func) const {
     // Note: callback is executed while holding a shared lock.
     // It must not call mutating APIs
-    // (upsertFile/updateStripe/markFailure/swapLayouts/lock APIs),
+    // (upsertFile/updateStripe/lock APIs),
     // otherwise it can deadlock waiting for a unique lock upgrade.
     std::shared_lock<std::shared_mutex> lock(mutex_);
     for (const auto &entry : records_) {
@@ -53,20 +53,26 @@ public:
   void upsertFile(const std::string &inode, const FileRecord &record);
   void updateStripe(const std::string &inode, const std::string &ost_name,
                     std::size_t stripe_size_bytes);
-  void markFailure(const std::string &inode, const std::string &ost_name);
-  bool swapLayouts(const std::string &inode1, const std::string &inode2,
-                   const std::string &owner = {});
   void beginTxn(const std::string &inode, const std::string &owner,
                 const FileRecord &record, std::uint64_t write_attempt_token);
+  // Convenience over beginTxn: builds a FileRecord from raw stripes (sets
+  // exists, sums size_bytes) and stages it under the owner. Single staging path
+  // shared by the normal-migrate and Hercules layout flows.
+  void stageLayout(const std::string &inode, const std::string &owner,
+                   const std::vector<StripeRecord> &stripes,
+                   std::uint64_t write_attempt_token);
   bool commitTxn(const std::string &inode, const std::string &owner);
   void abortTxn(const std::string &inode, const std::string &owner);
   std::optional<FileRecord> getStagedOrCommitted(const std::string &inode,
                                                  const std::string &owner) const;
+  // Derived OST usage: sum of committed stripes plus staged (uncommitted)
+  // stripes for the given OST, taken as a single consistent snapshot under the
+  // shared lock. This is the authoritative capacity projection that replaces
+  // incremental per-I/O usage accounting; abandoned/failed layouts simply stop
+  // being counted once their staged txn is dropped or superseded on commit.
+  std::size_t usedBytesForOst(const std::string &ost_name) const;
   bool hasStagedTxn(const std::string &inode, const std::string &owner,
                     std::uint64_t write_attempt_token = 0) const;
-  void markTxnFailure(const std::string &inode, const std::string &owner,
-                      const std::string &ost_name,
-                      std::uint64_t write_attempt_token = 0);
   bool tryAcquireLock(const std::string &inode, const std::string &owner,
                       LockMode mode);
   void releaseLock(const std::string &inode, const std::string &owner);

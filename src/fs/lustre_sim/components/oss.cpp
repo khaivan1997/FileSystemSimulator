@@ -114,12 +114,9 @@ std::uint64_t OssActor::nextHerculesIoRequestId() {
 void OssActor::sendServerMigratePlanResponse(
     const std::string& mds_mailbox, bool success, const std::string& inode,
     std::uint64_t migration_id, std::size_t bytes_moved,
-    const std::string& detail,
-    std::vector<msg::RespServerMigratePlan::ExtentReport>
-        completed_target_extents) {
+    const std::string& detail) {
   auto payload = std::make_unique<msg::RespServerMigratePlan>(
-      success, inode, migration_id, bytes_moved, detail,
-      std::move(completed_target_extents));
+      success, inode, migration_id, bytes_moved, detail);
   core::Message response{0, name(), mds_mailbox, std::move(payload)};
   sendAsync(mds_mailbox, response);
 }
@@ -132,38 +129,6 @@ bool OssActor::handleShutdownMessage(const core::Message& msg) {
   sim::core::events::publish_annotation(name(), "Shutdown",
                                         "initiated by " + msg.src);
   stop();
-  return true;
-}
-
-bool OssActor::handleInodeReclaimRequest(const core::Message& msg) {
-  const auto* reclaim_req = msg.as<msg::ReqReclaimExtent>();
-  if (reclaim_req == nullptr)
-    return false;
-
-  sim::storage::OstBase* disk = resolveDisk(reclaim_req->ost_name);
-  if (disk == nullptr) {
-    SIM_LOG_WARN(name(), "reclaim request ignored: unknown ost=%s",
-                 reclaim_req->ost_name.c_str());
-    return true;
-  }
-  if (reclaim_req->extent_bytes > disk->used_bytes()) {
-    SIM_LOG_WARN(name(), "reclaim exceeds usage ost=%s bytes=%zu used=%zu",
-                 disk->name().c_str(), reclaim_req->extent_bytes,
-                 disk->used_bytes());
-    return true;
-  }
-  if (auto* simple_ost = dynamic_cast<SimpleOst*>(disk);
-      simple_ost != nullptr) {
-    simple_ost->reclaimExtent(reclaim_req->extent_bytes);
-  } else {
-    SIM_LOG_WARN(name(), "reclaim ignored: unsupported OST model %s",
-                 disk->name().c_str());
-    return true;
-  }
-  SIM_LOG_INFO(name(), "reclaimed ost=%s bytes=%zu reason=%s used=%zu/%zu",
-               disk->name().c_str(), reclaim_req->extent_bytes,
-               reclaim_req->reason.c_str(), disk->used_bytes(),
-               disk->capacity_bytes());
   return true;
 }
 
@@ -223,7 +188,7 @@ bool OssActor::handleIoDataRequest(const core::Message& msg) {
         disk ? disk->used_bytes() : 0, disk ? disk->capacity_bytes() : 0,
         io_req->stripe_index, io_req->write_attempt_token, 0.0);
     sim::core::Message response{msg.id, name(), msg.src, std::move(payload)};
-    send(msg.src, response);
+    sendAsync(msg.src, response);
     SIM_LOG_WARN(name(), "could not service OST request ost=%s (down=%s)",
                  io_req->ost_name.c_str(), (disk == nullptr ? "unknown" : "true"));
     return true;
@@ -236,7 +201,7 @@ bool OssActor::handleIoDataRequest(const core::Message& msg) {
       response.src = name();
       response.dst = msg.src;
       response.id = msg.id;
-      send(msg.src, response);
+      sendAsync(msg.src, response);
       const auto response_desc =
           response.payload ? response.payload->debug_string() : std::string("<null>");
       SIM_LOG_INFO(name(), "-> %s id=%" PRIu64 " payload=%s", msg.src.c_str(),
@@ -251,7 +216,7 @@ bool OssActor::handleIoDataRequest(const core::Message& msg) {
           simple_ost->used_bytes(), simple_ost->capacity_bytes(),
           io_req->stripe_index, io_req->write_attempt_token, 0.0);
       sim::core::Message response{msg.id, name(), msg.src, std::move(payload)};
-      send(msg.src, response);
+      sendAsync(msg.src, response);
       SIM_LOG_ERROR(name(),
                     "startIo returned no immediate response and no pending I/O "
                     "for id=%" PRIu64 " inode=%s",
@@ -264,7 +229,7 @@ bool OssActor::handleIoDataRequest(const core::Message& msg) {
   response.src = name();
   response.dst = msg.src;
   response.id = msg.id;
-  send(msg.src, response);
+  sendAsync(msg.src, response);
   const auto response_desc =
       response.payload ? response.payload->debug_string() : std::string("<null>");
   SIM_LOG_INFO(name(), "-> %s id=%" PRIu64 " payload=%s", msg.src.c_str(),
@@ -281,7 +246,7 @@ void OssActor::handleRequest(const core::Message &msg) {
   SIM_LOG_INFO(name(), "received id=%" PRIu64 " from %s payload=%s", msg.id,
                msg.src.c_str(), payload_desc.c_str());
 
-  if (handleShutdownMessage(msg) || handleInodeReclaimRequest(msg) ||
+  if (handleShutdownMessage(msg) ||
       handleServerMigratePlanRequest(msg) ||
       handleServerMigrateResponse(msg) ||
       handleIoDataRequest(msg))
@@ -338,7 +303,7 @@ void OssActor::pollPendingIo() {
     response.src = name();
     response.dst = pending.reply_mailbox;
     response.id = pending.request_id;
-    send(response.dst, response);
+    sendAsync(response.dst, response);
     const auto response_desc = response.payload ? response.payload->debug_string()
                                                 : std::string("<null>");
     SIM_LOG_INFO(name(), "-> %s id=%" PRIu64 " payload=%s",
@@ -359,6 +324,10 @@ void OssActor::sendStatusUpdate() {
   std::vector<msg::OstEntry> entries;
   entries.reserve(disks_.size());
   for (const auto &[ost_name, disk] : disks_) {
+    // Refresh derived usage from MyDatabase before reporting so capacity is a
+    // consistent projection of committed + staged layout state.
+    if (auto *simple_ost = dynamic_cast<SimpleOst *>(disk.get()))
+      simple_ost->recomputeUsedFromDatabase();
     const bool is_down = ost_recovery_deadline_.count(ost_name) != 0;
     entries.push_back(msg::OstEntry{
         ost_name, is_down ? 0 : disk->used_bytes(), disk->capacity_bytes(), now,

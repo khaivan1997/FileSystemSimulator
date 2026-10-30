@@ -45,62 +45,22 @@ void MyDatabase::updateStripe(const std::string &inode,
   appendAuditUnlocked("update-stripe", inode, "ost=" + ost_name);
 }
 
-void MyDatabase::markFailure(const std::string &inode,
-                             const std::string &ost_name) {
-  std::unique_lock<std::shared_mutex> lock(mutex_);
-  auto &record = records_[inode];
-  record.exists = true;
-  const auto idx = findStripeIndex(record, ost_name);
-  if (!idx.has_value()) {
-    // Failure marker for a stripe with no committed history yet.
-    record.stripes.push_back({ost_name, 0});
-    appendAuditUnlocked("mark-failure", inode, "ost=" + ost_name + ",new=true");
-    return;
-  }
-  // Preserve existing extent information; do not overwrite committed data.
-  appendAuditUnlocked("mark-failure", inode, "ost=" + ost_name + ",new=false");
-}
-
-bool MyDatabase::swapLayouts(const std::string &inode1,
-                             const std::string &inode2,
-                             const std::string &owner) {
-  std::unique_lock<std::shared_mutex> lock(mutex_);
-  if (inode1.empty() || inode2.empty())
-    return false;
-  if (inode1 == inode2)
-    return true;
-
-  auto get_layout_view = [&](const std::string &inode)
-      -> std::optional<std::pair<FileRecord *, bool>> {
-    if (!owner.empty()) {
-      auto staged_it = staged_txns_.find(inode);
-      if (staged_it != staged_txns_.end() && staged_it->second.owner == owner)
-        return std::make_pair(&staged_it->second.record, true);
-    }
-    auto committed_it = records_.find(inode);
-    if (committed_it == records_.end())
-      return std::nullopt;
-    return std::make_pair(&committed_it->second, false);
-  };
-
-  auto lhs_opt = get_layout_view(inode1);
-  auto rhs_opt = get_layout_view(inode2);
-  if (!lhs_opt.has_value() || !rhs_opt.has_value())
-    return false;
-
-  std::swap(lhs_opt->first->stripes, rhs_opt->first->stripes);
-  std::swap(lhs_opt->first->size_bytes, rhs_opt->first->size_bytes);
-  appendAuditUnlocked("swap-layout", inode1, "peer=" + inode2);
-  appendAuditUnlocked("swap-layout", inode2, "peer=" + inode1);
-  return true;
-}
-
 void MyDatabase::beginTxn(const std::string &inode, const std::string &owner,
                           const FileRecord &record,
                           std::uint64_t write_attempt_token) {
   std::unique_lock<std::shared_mutex> lock(mutex_);
   staged_txns_[inode] = StagedTxn{owner, record, write_attempt_token};
   appendAuditUnlocked("begin-txn", inode, "owner=" + owner);
+}
+
+void MyDatabase::stageLayout(const std::string &inode, const std::string &owner,
+                             const std::vector<StripeRecord> &stripes,
+                             std::uint64_t write_attempt_token) {
+  FileRecord record{};
+  record.exists = true;
+  record.stripes = stripes;
+  record.size_bytes = sumStripeBytes(record);
+  beginTxn(inode, owner, record, write_attempt_token);
 }
 
 bool MyDatabase::commitTxn(const std::string &inode, const std::string &owner) {
@@ -147,25 +107,6 @@ bool MyDatabase::hasStagedTxn(const std::string &inode, const std::string &owner
     return false;
   return write_attempt_token == 0 ||
          staged_it->second.write_attempt_token == write_attempt_token;
-}
-
-void MyDatabase::markTxnFailure(const std::string &inode, const std::string &owner,
-                                const std::string &ost_name,
-                                std::uint64_t write_attempt_token) {
-  std::unique_lock<std::shared_mutex> lock(mutex_);
-  auto staged_it = staged_txns_.find(inode);
-  if (staged_it == staged_txns_.end() || staged_it->second.owner != owner)
-    return;
-  if (write_attempt_token != 0 &&
-      staged_it->second.write_attempt_token != write_attempt_token)
-    return;
-  auto &record = staged_it->second.record;
-  const auto idx = findStripeIndex(record, ost_name);
-  if (!idx.has_value())
-    return;
-  record.stripes[*idx].stripe_size_bytes = 0;
-  record.size_bytes = sumStripeBytes(record);
-  appendAuditUnlocked("txn-failure", inode, "owner=" + owner + ",ost=" + ost_name);
 }
 
 bool MyDatabase::tryAcquireLock(const std::string &inode,
@@ -248,6 +189,22 @@ std::size_t MyDatabase::sumStripeBytes(const FileRecord &record) const {
   std::size_t total = 0;
   for (const auto &stripe : record.stripes)
     total += stripe.stripe_size_bytes;
+  return total;
+}
+
+std::size_t MyDatabase::usedBytesForOst(const std::string &ost_name) const {
+  std::shared_lock<std::shared_mutex> lock(mutex_);
+  std::size_t total = 0;
+  const auto sum_for = [&](const FileRecord &record) {
+    for (const auto &stripe : record.stripes) {
+      if (stripe.ost_name == ost_name)
+        total += stripe.stripe_size_bytes;
+    }
+  };
+  for (const auto &[inode, record] : records_)
+    sum_for(record);
+  for (const auto &[inode, staged] : staged_txns_)
+    sum_for(staged.record);
   return total;
 }
 

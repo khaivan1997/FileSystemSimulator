@@ -34,27 +34,6 @@ OstBase::~OstBase()
     host_->remove_disk(disk_->get_name());
 }
 
-bool OstBase::reserve(std::size_t bytes)
-{
-  const std::size_t unlimited = std::numeric_limits<std::size_t>::max();
-  if (capacity_bytes_ == unlimited) {
-    if (bytes > unlimited - used_bytes_)
-      used_bytes_ = unlimited;
-    else
-      used_bytes_ += bytes;
-    return true;
-  }
-  if (bytes > capacity_bytes_ - used_bytes_)
-    return false;
-  used_bytes_ += bytes;
-  return true;
-}
-
-void OstBase::release(std::size_t bytes)
-{
-  used_bytes_ = (bytes >= used_bytes_) ? 0 : (used_bytes_ - bytes);
-}
-
 void OstBase::set_used_bytes(std::size_t bytes)
 {
   const std::size_t unlimited = std::numeric_limits<std::size_t>::max();

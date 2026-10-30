@@ -19,7 +19,10 @@ namespace sim::fs::lustre_sim {
 
 struct MdsParams {
   std::string mgs_mailbox{std::string(defaults::MGS_MAILBOX)};
-  double refresh_interval_seconds{0.0};
+  // Refresh shortly before the MGS's periodic broadcast so the two defaults
+  // remain coupled when the MGS interval changes.
+  double refresh_interval_seconds{
+      defaults::MGS_BROADCAST_INTERVAL_SECONDS - 1.0};
 };
 
 struct MdsActorPendingMetadata {
@@ -27,6 +30,12 @@ struct MdsActorPendingMetadata {
   std::string client;
   msg::MetadataRequest request;
   std::string inode;
+};
+
+struct MdsActorPendingMigration {
+  std::uint64_t id{0};
+  std::string client;
+  msg::ReqMigrateLayout request;
 };
 
 class MdsActor : public core::ActorBase {
@@ -52,14 +61,12 @@ private:
                               const msg::OstTableResponse &response);
   void handleLockRelease(const core::Message &msg,
                          const msg::ReqReleaseLock &payload);
-  void handleRevokeRequest(const core::Message &msg,
-                           const msg::ReqRevokeMetadata &payload);
-  void handleLayoutFailure(const core::Message &msg,
-                           const msg::LayoutFailure &failure);
-  void handleSwapLayout(const core::Message &msg,
-                        const msg::ReqSwapLayout &payload);
   void handleMigrateLayout(const core::Message &msg,
                            const msg::ReqMigrateLayout &payload);
+  void processMigrateLayout(std::uint64_t id, const std::string &client,
+                            const msg::ReqMigrateLayout &payload);
+  void enqueueHerculesMigration(MdsActorPendingMigration request);
+  void drainPendingHerculesMigrations();
   void handleServerMigratePlanResponse(const core::Message &msg,
                                        const msg::RespServerMigratePlan &payload);
   void handleShutdown(const core::Message &msg);
@@ -77,20 +84,10 @@ private:
   void processMetadataRequest(MdsActorPendingMetadata request);
   void drainPendingMetadataRequests();
   std::string deriveInode(const msg::MetadataRequest &request) const;
-  void reclaimShadowExtents(std::uint64_t id, const std::string &inode,
-                            const std::string &owner,
-                            const std::string &reason);
-  void dispatchReclaimForLayout(std::uint64_t id, const std::string &inode,
-                                const msg::FileLayout &layout,
-                                const std::string &reason);
-  void dispatchReclaimForExtents(
-      std::uint64_t id, const std::string &inode,
-      const std::vector<msg::LayoutFailure::ExtentReport> &extents,
-      const std::string &reason);
   void releaseLock(const std::string &inode, const std::string &owner);
-  bool startHerculesMigration(const core::Message &msg,
+  bool startHerculesMigration(std::uint64_t id, const std::string &client,
                               const msg::ReqMigrateLayout &payload,
-                              const std::string &owner);
+                              const std::string &inode);
   class HerculesMdsSession;
 
   void requestOstTable();
@@ -114,6 +111,7 @@ private:
   std::unordered_map<std::string, std::deque<MdsActorPendingMetadata>>
       inode_waitqueues_;
   std::deque<MdsActorPendingMetadata> pending_metadata_requests_;
+  std::deque<MdsActorPendingMigration> pending_hercules_migrations_;
   std::uint64_t migration_counter_{0};
   std::unordered_map<std::uint64_t, std::unique_ptr<HerculesMdsSession>>
       active_hercules_migrations_;

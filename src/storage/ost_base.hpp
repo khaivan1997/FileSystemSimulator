@@ -32,8 +32,6 @@ public:
   simgrid::s4u::Host* host() const { return host_; }
 
 protected:
-  bool reserve(std::size_t bytes);
-  void release(std::size_t bytes);
   simgrid::s4u::Disk* disk() { return disk_; }
   const simgrid::s4u::Disk* disk() const { return disk_; }
 

@@ -72,8 +72,6 @@ build_session_config(const sim::integration::ElastiSimIoDescriptor &descriptor,
   session_config.preferred_oss_count = descriptor.preferred_oss_count;
   session_config.io_size_bytes = descriptor.bytes;
   session_config.metadata_size_bytes = descriptor.bytes;
-  session_config.migration_chunk_size_bytes =
-      descriptor.migration_chunk_size_bytes;
   session_config.requested_layout = descriptor.requested_layout;
   if (descriptor.op == sim::integration::IoOperation::Write) {
     session_config.write_lock = true;
@@ -89,10 +87,9 @@ build_session_config(const sim::integration::ElastiSimIoDescriptor &descriptor,
   session_config.session_target = 1;
   session_config.job_id = descriptor.job_id; // Propagate job_id for jobstats
   SIM_LOG_DEBUG("ElastiSimClient",
-                "build_session_config op=%s inode=%s bytes=%zu preferred_oss_count=%zu migration_chunk=%zu migration_strategy=%s",
+                "build_session_config op=%s inode=%s bytes=%zu preferred_oss_count=%zu migration_strategy=%s",
                 op_to_string(descriptor.op), descriptor.inode.c_str(),
                 descriptor.bytes, descriptor.preferred_oss_count,
-                descriptor.migration_chunk_size_bytes,
                 sim::fs::lustre_sim::msg::to_string(
                     descriptor.migration_strategy));
   return session_config;

@@ -46,9 +46,7 @@ private:
   enum class MigrationPhase {
     Disabled,
     AwaitSourceMetadata,
-    AwaitShadowMetadata,
     InProgress,
-    AwaitSwapAck,
     AwaitHerculesAck,
     Completed
   };
@@ -66,46 +64,33 @@ private:
                               std::size_t desired_bytes,
                               std::size_t preferred_oss_count,
                               std::vector<msg::MetadataRequest::RequestedStripe>
-                                  requested_layout = {});
+                                  requested_layout = {},
+                              bool regenerate_layout = false);
   void requestIo();
   void dispatchStripe(std::size_t stripe_index);
   void releaseLock(const std::string& reason, bool success = true,
                    bool final_result = true);
   void releaseLockForInode(const std::string& inode, const std::string& reason,
                            bool success, bool final_result);
-  void notifyLayoutFailure(const std::string& reason, const std::string& ost_name);
-  void notifyLayoutFailureForInode(const std::string& inode,
-                                   const std::string& reason,
-                                   const std::string& ost_name,
-                                   std::vector<msg::LayoutFailure::ExtentReport>
-                                       completed_target_extents = {});
-  void reportIncompleteStripesAsFailures(const std::string& reason);
   void maybeFinishIo();
   bool allStripesCompleted() const;
-  void sendRevokeRequest(const std::string& reason);
-  void sendRevokeRequestForInode(const std::string& inode,
-                                 const std::string& reason);
   void handleTimeout();
   void startMigration();
   bool handleMigrationMetadataResponse(const msg::MetadataResponse& metadata);
   bool handleMigrationIoDone(const msg::RespIoDone& io);
-  bool handleMigrationSwapResponse(const msg::RespSwapLayout& swap);
   bool handleMigrationMigrateResponse(const msg::RespMigrateLayout& migration);
   void abortMigration(const std::string& reason);
   bool migrationCompleted() const { return migration_phase_ == MigrationPhase::Completed; }
   std::size_t migrationSumLayoutBytes(const msg::FileLayout& layout) const;
   void handleMigrationSourceMetadata(const msg::MetadataResponse& metadata);
-  void handleMigrationShadowMetadata(const msg::MetadataResponse& metadata);
-  void handleMigrationReadAck(const msg::RespIoDone& io);
-  void handleMigrationWriteAck(const msg::RespIoDone& io);
+  void handleMigrationReadAck(const msg::RespIoDone& io, std::size_t source_idx);
+  void handleMigrationWriteAck(const msg::RespIoDone& io, std::size_t target_idx);
   void startHerculesMigration();
-  void startNormalMigration();
   void failMigration(const std::string& reason);
   void completeMigrationSuccess(const std::string& reason);
   void dispatchNormalMigrationReads();
   void dispatchNormalMigrationWrites();
   void runNormalMigrationProgress();
-  void dispatchMigrationSwap();
   bool migrationTargetReadsComplete(std::size_t target_idx) const;
 
   std::uint64_t session_id_;
@@ -141,9 +126,8 @@ private:
 
   MigrationPhase migration_phase_{MigrationPhase::Disabled};
   std::string migration_source_inode_;
-  std::string migration_shadow_inode_;
   msg::FileLayout migration_source_layout_;
-  msg::FileLayout migration_shadow_layout_;
+  msg::FileLayout migration_target_layout_;
   std::size_t migration_total_bytes_{0};
   std::vector<std::vector<std::size_t>> migration_target_to_source_indices_;
   std::vector<bool> migration_source_chunk_ready_;
@@ -152,7 +136,6 @@ private:
   std::size_t migration_writes_inflight_{0};
   std::vector<bool> migration_source_chunk_received_;
   bool migration_source_lock_held_{false};
-  bool migration_shadow_lock_held_{false};
   std::string migration_failure_reason_;
 
   msg::MigrationStrategy migration_strategy_{

@@ -30,6 +30,7 @@ public:
       double write_bandwidth_bytes_per_sec = DEFAULT_WRITE_BW_BYTES_PER_SEC,
       double read_bandwidth_bytes_per_sec = DEFAULT_READ_BW_BYTES_PER_SEC);
   void initializeFromDatabase();
+  void recomputeUsedFromDatabase();
 
   struct ExtentReservation {
     std::size_t reserved_bytes{0};
@@ -57,7 +58,6 @@ public:
   IoStartResult startIo(const core::Message& request, const std::string& owner);
   core::Message finishIo(PreparedIo&& prepared, double duration_seconds,
                          bool success = true, std::string detail = {});
-  void reclaimExtent(std::size_t extent_bytes);
 
 private:
   bool acquireLock(const std::string &inode, const std::string &owner);

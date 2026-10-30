@@ -33,7 +33,6 @@ struct ElastiSimIoDescriptor {
   // 0 means no session timeout. The workload may override this per request.
   double session_timeout_seconds{0.0};
   std::size_t preferred_oss_count{0};
-  std::size_t migration_chunk_size_bytes{0};
   std::vector<sim::fs::lustre_sim::msg::MetadataRequest::RequestedStripe>
       requested_layout;
   sim::fs::lustre_sim::msg::MigrationStrategy migration_strategy{

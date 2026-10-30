@@ -24,6 +24,13 @@ std::string ioOperationLabel(ClientIoMode mode) {
   return "Write";
 }
 
+// Reads and writes during a normal (client-driven) migration now target the
+// SAME inode, so RespIoDone.inode can no longer distinguish them. The client
+// controls stripe_index, which OSTs echo back unchanged, so writes are tagged
+// by adding this base to their stripe_index; anything >= the base is a write
+// ack, anything below is a read ack.
+constexpr std::size_t kMigrationWriteIndexBase = 1ull << 32;
+
 } // namespace
 
 AutoSimulatedClient::AutoSimulatedClient(std::uint64_t session_id,
@@ -71,8 +78,7 @@ void AutoSimulatedClient::handleMessage(const core::Message &msg) {
   // Migration mode is phase-driven: each phase accepts only its expected message
   // type; all others are treated as out-of-phase and ignored.
   if (params_.io_mode == ClientIoMode::Migrate) {
-    if (migration_phase_ == MigrationPhase::AwaitSourceMetadata ||
-        migration_phase_ == MigrationPhase::AwaitShadowMetadata) {
+    if (migration_phase_ == MigrationPhase::AwaitSourceMetadata) {
       if (auto *metadata = msg.as<msg::MetadataResponse>()) {
         if (handleMigrationMetadataResponse(*metadata))
           return;
@@ -80,11 +86,6 @@ void AutoSimulatedClient::handleMessage(const core::Message &msg) {
     } else if (migration_phase_ == MigrationPhase::InProgress) {
       if (auto *io = msg.as<msg::RespIoDone>()) {
         if (handleMigrationIoDone(*io))
-          return;
-      }
-    } else if (migration_phase_ == MigrationPhase::AwaitSwapAck) {
-      if (auto *swap = msg.as<msg::RespSwapLayout>()) {
-        if (handleMigrationSwapResponse(*swap))
           return;
       }
     } else if (migration_phase_ == MigrationPhase::AwaitHerculesAck) {
@@ -103,14 +104,6 @@ void AutoSimulatedClient::handleMessage(const core::Message &msg) {
                  " unexpected message during migration phase=%d payload=%s",
                  session_id_, static_cast<int>(migration_phase_),
                  payload_desc.c_str());
-    return;
-  }
-
-  if (auto *swap = msg.as<msg::RespSwapLayout>()) {
-    // Normal migration (client copy-and-swap) completion response from MDS.
-    SIM_LOG_WARN(actor_name_,
-                 "session=%" PRIu64 " unexpected swap response payload=%s",
-                 session_id_, swap->debug_string().c_str());
     return;
   }
 
@@ -223,14 +216,10 @@ void AutoSimulatedClient::handleMessage(const core::Message &msg) {
               ioOperationLabel(params_.io_mode), false, io->bytes_transferred,
               io->used_bytes, io->capacity_bytes, disk_duration,
               cycle_duration, reason);
-      notifyLayoutFailure(reason, idx < layout_.stripes.size()
-                                      ? layout_.stripes[idx].ost_name
-                                      : std::string{});
       stripe_completed_[idx] = true;
       any_error_ = true;
       if (error_reason_.empty())
         error_reason_ = reason;
-      reportIncompleteStripesAsFailures(reason);
       // Fail fast: no retry/refresh path, return partial/failure immediately.
       stale_inflight_ = stripe_inflight_;
       if (!stripe_inflight_.empty())
@@ -270,7 +259,8 @@ void AutoSimulatedClient::requestMetadata(msg::MetadataIntent intent) {
 void AutoSimulatedClient::requestMetadataForPath(
     const std::string& path, bool write_lock, std::size_t desired_bytes,
     std::size_t preferred_oss_count,
-    std::vector<msg::MetadataRequest::RequestedStripe> requested_layout) {
+    std::vector<msg::MetadataRequest::RequestedStripe> requested_layout,
+    bool regenerate_layout) {
   if (timed_out_)
     return;
   // Migration is phase-driven; do not gate migration metadata sends on the
@@ -279,7 +269,8 @@ void AutoSimulatedClient::requestMetadataForPath(
     return;
   auto payload = std::make_unique<msg::MetadataRequest>(
       path, msg::MetadataIntent::Lookup, write_lock, desired_bytes,
-      preferred_oss_count, std::move(requested_layout), write_attempt_token_);
+      preferred_oss_count, std::move(requested_layout), write_attempt_token_,
+      regenerate_layout);
   payload->job_id = params_.job_id; // Propagate job_id for jobstats
   core::Message message{session_id_, "", mds_mailbox_, std::move(payload)};
   enqueue(std::move(message));
@@ -355,7 +346,6 @@ void AutoSimulatedClient::dispatchStripe(std::size_t stripe_index) {
     any_error_ = true;
     if (error_reason_.empty())
       error_reason_ = "missing-oss-mailbox";
-    notifyLayoutFailure("missing-oss-mailbox", stripe.ost_name);
     completed_ = false;
     maybeFinishIo();
     return;
@@ -401,7 +391,6 @@ void AutoSimulatedClient::maybeFinishIo() {
   if (any_error_) {
     const std::string reason =
         error_reason_.empty() ? "io-partial" : error_reason_;
-    reportIncompleteStripesAsFailures(reason);
     releaseLock(reason, false);
   } else {
     releaseLock("io-complete", true);
@@ -410,10 +399,12 @@ void AutoSimulatedClient::maybeFinishIo() {
 
 void AutoSimulatedClient::releaseLock(const std::string &reason, bool success,
                                       bool final_result) {
-  if (!lock_held_ || !inode_.has_value())
+  if (!lock_held_ && !awaiting_metadata_)
     return;
-  releaseLockForInode(*inode_, reason, success, final_result);
+  releaseLockForInode(inode_.value_or(file_path_), reason, success,
+                      final_result);
   lock_held_ = false;
+  awaiting_metadata_ = false;
 }
 
 void AutoSimulatedClient::releaseLockForInode(const std::string& inode,
@@ -462,55 +453,6 @@ bool AutoSimulatedClient::allStripesCompleted() const {
                      [](bool done) { return done; });
 }
 
-void AutoSimulatedClient::notifyLayoutFailure(const std::string &reason,
-                                              const std::string &ost_name) {
-  if (!inode_.has_value())
-    return;
-  notifyLayoutFailureForInode(*inode_, reason, ost_name);
-}
-
-void AutoSimulatedClient::notifyLayoutFailureForInode(
-    const std::string& inode, const std::string& reason,
-    const std::string& ost_name,
-    std::vector<msg::LayoutFailure::ExtentReport> completed_target_extents) {
-  auto payload = std::make_unique<msg::LayoutFailure>(
-      inode, ost_name, reason, write_attempt_token_,
-      std::move(completed_target_extents));
-  core::Message message{session_id_, "", mds_mailbox_, std::move(payload)};
-  enqueue(std::move(message));
-  SIM_LOG_WARN(actor_name_,
-               "session=%" PRIu64
-               " reported layout failure inode=%s ost=%s reason=%s",
-               session_id_, inode.c_str(), ost_name.c_str(), reason.c_str());
-}
-
-void AutoSimulatedClient::reportIncompleteStripesAsFailures(
-    const std::string &reason) {
-  if (!inode_.has_value() || layout_.stripes.empty())
-    return;
-  if (stripe_completed_.size() < layout_.stripes.size())
-    stripe_completed_.resize(layout_.stripes.size(), false);
-  for (std::size_t idx = 0; idx < layout_.stripes.size(); ++idx) {
-    if (stripe_completed_[idx])
-      continue;
-    notifyLayoutFailure(reason.empty() ? "io-failure" : reason,
-                        layout_.stripes[idx].ost_name);
-    stripe_completed_[idx] = true;
-  }
-}
-
-void AutoSimulatedClient::sendRevokeRequest(const std::string &reason) {
-  sendRevokeRequestForInode(inode_.value_or(std::string{}), reason);
-}
-
-void AutoSimulatedClient::sendRevokeRequestForInode(const std::string& inode,
-                                                    const std::string& reason) {
-  auto payload = std::make_unique<msg::ReqRevokeMetadata>(
-      inode, reason, write_attempt_token_);
-  core::Message message{session_id_, "", mds_mailbox_, std::move(payload)};
-  enqueue(std::move(message));
-}
-
 void AutoSimulatedClient::handleTimeout() {
   if (timed_out_)
     return;
@@ -530,8 +472,6 @@ void AutoSimulatedClient::handleTimeout() {
     std::fill(stripe_inflight_.begin(), stripe_inflight_.end(), false);
   if (!stripe_sent_at_.empty())
     std::fill(stripe_sent_at_.begin(), stripe_sent_at_.end(), 0.0);
-  reportIncompleteStripesAsFailures("timeout");
-  sendRevokeRequest("timeout");
   releaseLock("timeout", false);
   if (!final_outcome_set_) {
     final_outcome_set_ = true;
@@ -547,9 +487,8 @@ void AutoSimulatedClient::startMigration() {
     return;
   ++write_attempt_token_;
   migration_source_inode_.clear();
-  migration_shadow_inode_.clear();
   migration_source_layout_ = {};
-  migration_shadow_layout_ = {};
+  migration_target_layout_ = {};
   migration_total_bytes_ = 0;
   migration_target_to_source_indices_.clear();
   migration_source_chunk_ready_.clear();
@@ -559,9 +498,24 @@ void AutoSimulatedClient::startMigration() {
   migration_writes_inflight_ = 0;
   migration_failure_reason_.clear();
   migration_source_lock_held_ = false;
-  migration_shadow_lock_held_ = false;
+  if (migration_strategy_ == msg::MigrationStrategy::Hercules) {
+    // Full separation: forward the migration request to the MDS, which owns the
+    // lock, queries the current layout, and generates the new layout. The client
+    // does no source-metadata round-trip and holds no lock for Hercules.
+    startHerculesMigration();
+    return;
+  }
+  // Normal (client-driven) migration: a single write-lock metadata request with
+  // regenerate_layout=true. The MDS locks the inode, returns the current layout
+  // as previous_layout (to read from), generates + stages a new same-size layout
+  // on the SAME inode (to write to). No shadow inode, no swap. Success -> final
+  // release (commit); failure -> abort (keeps old layout).
+  migration_source_inode_ = file_path_;
+  migration_source_lock_held_ = true;
   migration_phase_ = MigrationPhase::AwaitSourceMetadata;
-  requestMetadataForPath(file_path_, true, 0, 0);
+  requestMetadataForPath(file_path_, /*write_lock=*/true, /*desired_bytes=*/0,
+                         params_.preferred_oss_count, params_.requested_layout,
+                         /*regenerate_layout=*/true);
 }
 
 bool AutoSimulatedClient::handleMigrationMetadataResponse(
@@ -570,48 +524,20 @@ bool AutoSimulatedClient::handleMigrationMetadataResponse(
     handleMigrationSourceMetadata(metadata);
     return true;
   }
-  if (migration_phase_ == MigrationPhase::AwaitShadowMetadata) {
-    handleMigrationShadowMetadata(metadata);
-    return true;
-  }
   return false;
 }
 
 bool AutoSimulatedClient::handleMigrationIoDone(const msg::RespIoDone& io) {
   if (migration_phase_ != MigrationPhase::InProgress)
     return false;
-  if (!migration_source_inode_.empty() && io.inode == migration_source_inode_) {
-    handleMigrationReadAck(io);
-    runNormalMigrationProgress();
-    return true;
+  // Reads and writes both target migration_source_inode_ now; the write-index
+  // base on stripe_index (echoed by the OST) tells them apart.
+  if (io.stripe_index >= kMigrationWriteIndexBase) {
+    handleMigrationWriteAck(io, io.stripe_index - kMigrationWriteIndexBase);
+  } else {
+    handleMigrationReadAck(io, io.stripe_index);
   }
-  if (!migration_shadow_inode_.empty() && io.inode == migration_shadow_inode_) {
-    handleMigrationWriteAck(io);
-    runNormalMigrationProgress();
-    return true;
-  }
-  failMigration("migrate-unexpected-io-ack");
-  return true;
-}
-
-bool AutoSimulatedClient::handleMigrationSwapResponse(
-    const msg::RespSwapLayout& swap) {
-  if (migration_phase_ != MigrationPhase::AwaitSwapAck)
-    return false;
-  if (!swap.success) {
-    failMigration(swap.detail.empty() ? "swap-layout-failed" : swap.detail);
-    return true;
-  }
-  if (migration_source_lock_held_)
-    releaseLockForInode(migration_source_inode_, "migrate-complete", true, true);
-  migration_source_lock_held_ = false;
-  if (migration_shadow_lock_held_) {
-    sendRevokeRequestForInode(migration_shadow_inode_, "migrate-shadow-cleanup");
-    releaseLockForInode(migration_shadow_inode_, "migrate-shadow-cleanup", true,
-                        false);
-  }
-  migration_shadow_lock_held_ = false;
-  completeMigrationSuccess("migrate-complete");
+  runNormalMigrationProgress();
   return true;
 }
 
@@ -624,9 +550,8 @@ bool AutoSimulatedClient::handleMigrationMigrateResponse(
                                            : migration.detail);
     return true;
   }
-  if (migration_source_lock_held_)
-    releaseLockForInode(migration_source_inode_, "migrate-complete", true, true);
-  migration_source_lock_held_ = false;
+  // The MDS owns the lock for the entire Hercules migration and releases it
+  // itself on completion; the client holds no lock here.
   completeMigrationSuccess("migrate-complete");
   return true;
 }
@@ -674,18 +599,10 @@ void AutoSimulatedClient::dispatchNormalMigrationReads() {
   migration_phase_ = MigrationPhase::InProgress;
 }
 
-void AutoSimulatedClient::dispatchMigrationSwap() {
-  auto payload = std::make_unique<msg::ReqSwapLayout>(migration_source_inode_,
-                                                      migration_shadow_inode_);
-  core::Message swap_msg{session_id_, "", mds_mailbox_, std::move(payload)};
-  enqueue(std::move(swap_msg));
-  migration_phase_ = MigrationPhase::AwaitSwapAck;
-}
-
 void AutoSimulatedClient::dispatchNormalMigrationWrites() {
-  for (std::size_t target_idx = 0; target_idx < migration_shadow_layout_.stripes.size();
+  for (std::size_t target_idx = 0; target_idx < migration_target_layout_.stripes.size();
        ++target_idx) {
-    const auto& target = migration_shadow_layout_.stripes[target_idx];
+    const auto& target = migration_target_layout_.stripes[target_idx];
     if (target.extent_bytes == 0)
       continue;
     if (migration_new_chunk_states_[target_idx] != NewChunkWriteState::NotReady)
@@ -696,10 +613,13 @@ void AutoSimulatedClient::dispatchNormalMigrationWrites() {
       failMigration("migrate-missing-oss-mailbox");
       return;
     }
+    // Write to the SAME inode as the source; tag the stripe_index with the
+    // write-index base so the ack is distinguishable from a read ack.
     auto payload = std::make_unique<msg::IoRequest>(
-        migration_shadow_inode_, target.extent_bytes,
+        migration_source_inode_, target.extent_bytes,
         msg::IoRequest::Operation::Write, target.ost_name, target.start_offset,
-        params_.preferred_oss_count, target_idx, write_attempt_token_);
+        params_.preferred_oss_count, kMigrationWriteIndexBase + target_idx,
+        write_attempt_token_);
     core::Message write_msg{session_id_, "", target.oss_mailbox, std::move(payload)};
     enqueue(std::move(write_msg));
     migration_new_chunk_states_[target_idx] = NewChunkWriteState::InProgress;
@@ -719,9 +639,9 @@ void AutoSimulatedClient::runNormalMigrationProgress() {
 
   bool has_not_ready_targets = false;
   bool has_inprogress_targets = false;
-  for (std::size_t target_idx = 0; target_idx < migration_shadow_layout_.stripes.size();
+  for (std::size_t target_idx = 0; target_idx < migration_target_layout_.stripes.size();
        ++target_idx) {
-    const auto& target = migration_shadow_layout_.stripes[target_idx];
+    const auto& target = migration_target_layout_.stripes[target_idx];
     if (target.extent_bytes == 0)
       continue;
     if (migration_new_chunk_states_[target_idx] ==
@@ -750,7 +670,13 @@ void AutoSimulatedClient::runNormalMigrationProgress() {
     return;
   }
 
-  dispatchMigrationSwap();
+  // All new stripes written. Final release commits the staged new layout on the
+  // same inode (replacing the source); derived OST capacity frees the old
+  // stripes on the next report cycle.
+  if (migration_source_lock_held_)
+    releaseLockForInode(migration_source_inode_, "migrate-complete", true, true);
+  migration_source_lock_held_ = false;
+  completeMigrationSuccess("migrate-complete");
 }
 
 bool AutoSimulatedClient::migrationTargetReadsComplete(std::size_t target_idx) const {
@@ -769,42 +695,36 @@ bool AutoSimulatedClient::migrationTargetReadsComplete(std::size_t target_idx) c
 void AutoSimulatedClient::handleMigrationSourceMetadata(
     const msg::MetadataResponse& metadata) {
   migration_source_inode_ = metadata.inode;
-  migration_source_layout_ = metadata.layout;
+  // previous_layout is the current committed layout (read from); layout is the
+  // newly generated + staged layout on the SAME inode (write to).
+  migration_source_layout_ = metadata.previous_layout;
+  migration_target_layout_ = metadata.layout;
   migration_total_bytes_ = migrationSumLayoutBytes(migration_source_layout_);
   migration_source_lock_held_ = true;
 
   if (migration_total_bytes_ == 0) {
     releaseLockForInode(migration_source_inode_, "migrate-empty-source", true, true);
+    migration_source_lock_held_ = false;
     completeMigrationSuccess("migrate-empty-source");
     return;
   }
 
-  if (migration_strategy_ == msg::MigrationStrategy::Hercules) {
-    startHerculesMigration();
+  const std::size_t target_capacity =
+      migrationSumLayoutBytes(migration_target_layout_);
+  if (migration_target_layout_.stripes.empty() ||
+      target_capacity != migration_total_bytes_) {
+    failMigration("migrate-target-layout-size-mismatch");
     return;
   }
-  startNormalMigration();
-}
 
-void AutoSimulatedClient::handleMigrationShadowMetadata(
-    const msg::MetadataResponse& metadata) {
-  migration_shadow_inode_ = metadata.inode;
-  migration_shadow_layout_ = metadata.layout;
-  migration_shadow_lock_held_ = true;
-  const std::size_t shadow_capacity = migrationSumLayoutBytes(migration_shadow_layout_);
-  if (migration_shadow_layout_.stripes.empty() ||
-      shadow_capacity < migration_total_bytes_) {
-    failMigration("shadow-layout-insufficient");
-    return;
-  }
-  migration_target_to_source_indices_.assign(migration_shadow_layout_.stripes.size(),
-                                             {});
-  migration_new_chunk_states_.assign(migration_shadow_layout_.stripes.size(),
+  migration_target_to_source_indices_.assign(
+      migration_target_layout_.stripes.size(), {});
+  migration_new_chunk_states_.assign(migration_target_layout_.stripes.size(),
                                      NewChunkWriteState::NotReady);
 
-  for (std::size_t target_idx = 0; target_idx < migration_shadow_layout_.stripes.size();
+  for (std::size_t target_idx = 0; target_idx < migration_target_layout_.stripes.size();
        ++target_idx) {
-    const auto& target = migration_shadow_layout_.stripes[target_idx];
+    const auto& target = migration_target_layout_.stripes[target_idx];
     if (target.extent_bytes == 0) {
       migration_new_chunk_states_[target_idx] = NewChunkWriteState::Succeeded;
       continue;
@@ -834,8 +754,8 @@ void AutoSimulatedClient::handleMigrationShadowMetadata(
   dispatchNormalMigrationReads();
 }
 
-void AutoSimulatedClient::handleMigrationReadAck(const msg::RespIoDone& io) {
-  const std::size_t source_idx = io.stripe_index;
+void AutoSimulatedClient::handleMigrationReadAck(const msg::RespIoDone& io,
+                                                 std::size_t source_idx) {
   if (source_idx >= migration_source_chunk_ready_.size() ||
       source_idx >= migration_source_chunk_received_.size()) {
     failMigration("migrate-source-read-out-of-range");
@@ -860,8 +780,8 @@ void AutoSimulatedClient::handleMigrationReadAck(const msg::RespIoDone& io) {
   migration_source_chunk_ready_[source_idx] = true;
 }
 
-void AutoSimulatedClient::handleMigrationWriteAck(const msg::RespIoDone& io) {
-  const std::size_t target_idx = io.stripe_index;
+void AutoSimulatedClient::handleMigrationWriteAck(const msg::RespIoDone& io,
+                                                  std::size_t target_idx) {
   if (target_idx >= migration_new_chunk_states_.size()) {
     failMigration("migrate-write-target-out-of-range");
     return;
@@ -887,48 +807,20 @@ void AutoSimulatedClient::handleMigrationWriteAck(const msg::RespIoDone& io) {
 void AutoSimulatedClient::startHerculesMigration() {
   const std::size_t target_oss_count = params_.preferred_oss_count;
   auto payload = std::make_unique<msg::ReqMigrateLayout>(
-      migration_source_inode_, target_oss_count, params_.migration_chunk_size_bytes,
-      msg::MigrationStrategy::Hercules);
+      file_path_, target_oss_count, msg::MigrationStrategy::Hercules,
+      params_.requested_layout);
   core::Message migrate_msg{session_id_, "", mds_mailbox_, std::move(payload)};
   enqueue(std::move(migrate_msg));
   migration_phase_ = MigrationPhase::AwaitHerculesAck;
 }
 
-void AutoSimulatedClient::startNormalMigration() {
-  const std::size_t target_oss_count = params_.preferred_oss_count;
-  migration_phase_ = MigrationPhase::AwaitShadowMetadata;
-  requestMetadataForPath(file_path_ + ":shadow", true, migration_total_bytes_,
-                         target_oss_count, params_.requested_layout);
-}
-
 void AutoSimulatedClient::failMigration(const std::string& reason) {
   if (migrationCompleted())
     return;
-  if (!migration_shadow_inode_.empty()) {
-    std::unordered_map<std::string, std::size_t> completed_by_ost;
-    for (std::size_t i = 0; i < migration_new_chunk_states_.size(); ++i) {
-      if (migration_new_chunk_states_[i] != NewChunkWriteState::Succeeded)
-        continue;
-      if (i >= migration_shadow_layout_.stripes.size())
-        continue;
-      const auto& stripe = migration_shadow_layout_.stripes[i];
-      completed_by_ost[stripe.ost_name] += stripe.extent_bytes;
-    }
-    std::vector<msg::LayoutFailure::ExtentReport> completed_extents;
-    completed_extents.reserve(completed_by_ost.size());
-    for (const auto& [ost_name, extent_bytes] : completed_by_ost)
-      completed_extents.push_back({ost_name, extent_bytes});
-    notifyLayoutFailureForInode(migration_shadow_inode_, reason, {},
-                                std::move(completed_extents));
-  }
-  if (migration_shadow_lock_held_ && !migration_shadow_inode_.empty()) {
-    sendRevokeRequestForInode(migration_shadow_inode_, reason);
-    releaseLockForInode(migration_shadow_inode_, reason, false, false);
-  }
-  migration_shadow_lock_held_ = false;
+  // Non-success release aborts the staged new layout on the MDS, keeping the old
+  // committed layout intact (final_result is irrelevant when success=false).
   if (migration_source_lock_held_) {
-    sendRevokeRequestForInode(migration_source_inode_, reason);
-    releaseLockForInode(migration_source_inode_, reason, false, true);
+    releaseLockForInode(migration_source_inode_, reason, false, false);
   }
   migration_source_lock_held_ = false;
   final_outcome_set_ = true;
@@ -941,7 +833,6 @@ void AutoSimulatedClient::failMigration(const std::string& reason) {
 }
 
 void AutoSimulatedClient::completeMigrationSuccess(const std::string& reason) {
-  migration_shadow_lock_held_ = false;
   migration_source_lock_held_ = false;
   final_outcome_set_ = true;
   final_success_ = true;

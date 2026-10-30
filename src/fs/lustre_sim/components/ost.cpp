@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <exception>
+#include <limits>
 #include <stdexcept>
 
 XBT_LOG_NEW_DEFAULT_CATEGORY(fs_ost, "OST device");
@@ -31,16 +32,15 @@ SimpleOst::SimpleOst(std::string name,
 
 void SimpleOst::initializeFromDatabase()
 {
-  std::size_t used = 0;
-  sim::core::MyDatabase::instance().forEachRecord(
-      [&](const std::string&, const sim::core::FileRecord& record) {
-        for (const auto& stripe : record.stripes) {
-          if (stripe.ost_name != name())
-            continue;
-          used += stripe.stripe_size_bytes;
-        }
-      });
-  set_used_bytes(used);
+  recomputeUsedFromDatabase();
+}
+
+void SimpleOst::recomputeUsedFromDatabase()
+{
+  // Capacity is a derived projection of MyDatabase committed + staged layout
+  // state (single source of truth). Recomputing each report cycle makes usage
+  // self-correcting: aborted/superseded migrations simply stop being counted.
+  set_used_bytes(sim::core::MyDatabase::instance().usedBytesForOst(name()));
 }
 
 core::Message SimpleOst::handle(const core::Message& request)
@@ -170,11 +170,6 @@ core::Message SimpleOst::finishIo(PreparedIo&& prepared, double duration_seconds
   return {0, name(), "", std::move(payload)};
 }
 
-void SimpleOst::reclaimExtent(std::size_t extent_bytes)
-{
-  release(extent_bytes);
-}
-
 bool SimpleOst::acquireLock(const std::string& inode, const std::string& owner)
 {
   auto it = file_locks_.find(inode);
@@ -195,18 +190,28 @@ void SimpleOst::releaseLock(const std::string& inode, const std::string& owner)
 bool SimpleOst::applyWrite(const msg::IoRequest &request, std::size_t io_size,
                            ExtentReservation* reservation)
 {
-  if (!reserve(io_size))
+  (void)request;
+  // A staged layout is the reservation for the physical write. Recompute the
+  // projection here so admission uses committed plus all currently staged
+  // layouts, rather than the last OSS status-report snapshot.
+  const std::size_t total_used =
+      sim::core::MyDatabase::instance().usedBytesForOst(name());
+  const std::size_t cap = capacity_bytes();
+  set_used_bytes(total_used);
+  if (cap != std::numeric_limits<std::size_t>::max() && total_used > cap)
     return false;
+  (void)io_size;
   if (reservation != nullptr)
-    reservation->reserved_bytes = io_size;
+    reservation->reserved_bytes = 0;
   return true;
 }
 
 void SimpleOst::rollbackWrite(const msg::IoRequest& request,
                               const ExtentReservation& reservation)
 {
+  // No-op: physical writes do not mutate derived capacity.
   (void)request;
-  release(reservation.reserved_bytes);
+  (void)reservation;
 }
 
 double SimpleOst::performIo(std::size_t io_size, bool is_write) const

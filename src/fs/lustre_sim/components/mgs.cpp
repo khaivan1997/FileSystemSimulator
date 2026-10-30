@@ -90,7 +90,18 @@ void MgsActor::handleOssStatus(const core::Message &msg,
     entry.last_report_timestamp = update.timestamp;
     applyStatusEntry(source, entry);
   }
-
+  // Evaluate readiness only after the complete OSS update is applied.  Doing
+  // this inside applyStatusEntry() can broadcast a partial table when the
+  // current OSS is the last expected reporter.
+  if (hasAllOssReports()) {
+    SIM_LOG_DEBUG(name(), "has reports from all configured OSS (%zu)",
+                  known_oss_mailboxes_.size());
+    if (!ost_status_.empty() && !initial_ready_announced_) {
+      initial_ready_announced_ = true;
+      const auto snapshot = buildTableSnapshot();
+      broadcastSnapshot(snapshot);
+    }
+  }
 }
 
 void MgsActor::handleTableRequest(const core::Message &msg) {
@@ -134,15 +145,6 @@ void MgsActor::applyStatusEntry(const std::string &source_mailbox,
                    .c_str(),
                status.oss_mailbox.c_str());
 
-  if (hasAllOssReports()) {
-    SIM_LOG_DEBUG(name(), "has reports from all configured OSS (%zu)",
-                  known_oss_mailboxes_.size());
-    if (!ost_status_.empty() && !initial_ready_announced_) {
-      initial_ready_announced_ = true;
-      const auto snapshot = buildTableSnapshot();
-      broadcastSnapshot(snapshot);
-    }
-  }
 }
 
 void MgsActor::broadcastSnapshot(const std::vector<msg::OstEntry> &snapshot) {

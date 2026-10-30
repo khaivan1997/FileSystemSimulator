@@ -26,9 +26,6 @@ std::string makeOwnerKey(const std::string &src, std::uint64_t session_id) {
   return src + "#" + std::to_string(session_id);
 }
 
-inline constexpr std::string_view MIGRATION_SHADOW_CLEANUP_REASON =
-    "migrate-shadow-cleanup";
-
 std::size_t sumLayoutBytes(const msg::FileLayout &layout) {
   std::size_t total = 0;
   for (const auto &stripe : layout.stripes)
@@ -97,11 +94,6 @@ void MdsActor::handleMessage(const core::Message &msg) {
     return;
   }
 
-  if (auto *revoke_req = msg.as<msg::ReqRevokeMetadata>()) {
-    handleRevokeRequest(msg, *revoke_req);
-    return;
-  }
-
   if (auto *table_resp = msg.as<msg::OstTableResponse>()) {
     handleOstTableResponse(msg, *table_resp);
     return;
@@ -109,16 +101,6 @@ void MdsActor::handleMessage(const core::Message &msg) {
 
   if (auto *lock_release = msg.as<msg::ReqReleaseLock>()) {
     handleLockRelease(msg, *lock_release);
-    return;
-  }
-
-  if (auto *failure = msg.as<msg::LayoutFailure>()) {
-    handleLayoutFailure(msg, *failure);
-    return;
-  }
-
-  if (auto *swap_req = msg.as<msg::ReqSwapLayout>()) {
-    handleSwapLayout(msg, *swap_req);
     return;
   }
 
@@ -167,65 +149,8 @@ void MdsActor::handleOstTableResponse(
 
   if (ost_table_state_.isReady()) {
     drainPendingMetadataRequests();
+    drainPendingHerculesMigrations();
   }
-}
-
-void MdsActor::handleRevokeRequest(const core::Message &msg,
-                                   const msg::ReqRevokeMetadata &payload) {
-  SIM_LOG_INFO(name(),
-               "received revoke request from %s id=%" PRIu64 " reason=%s",
-               msg.src.c_str(), msg.id, payload.reason.c_str());
-
-  const std::string owner = makeOwnerKey(msg.src, msg.id);
-  if (!payload.inode.empty() && payload.write_attempt_token != 0) {
-    const bool same_owner_has_any =
-        sim::core::MyDatabase::instance().hasStagedTxn(payload.inode, owner);
-    const bool token_matches = sim::core::MyDatabase::instance().hasStagedTxn(
-        payload.inode, owner, payload.write_attempt_token);
-    if (same_owner_has_any && !token_matches) {
-      SIM_LOG_WARN(name(),
-                   "ignoring stale revoke inode=%s owner=%s token=%" PRIu64
-                   " (token mismatch)",
-                   payload.inode.c_str(), owner.c_str(), payload.write_attempt_token);
-      return;
-    }
-  }
-
-  auto matches_request = [&](const MdsActorPendingMetadata &pending) {
-    return pending.id == msg.id && pending.client == msg.src;
-  };
-
-  auto remove_from_queue = [&](std::deque<MdsActorPendingMetadata> &queue) {
-    const auto before = queue.size();
-    queue.erase(std::remove_if(queue.begin(), queue.end(), matches_request),
-                queue.end());
-    return before != queue.size();
-  };
-
-  const bool removed_from_pending =
-      remove_from_queue(pending_metadata_requests_);
-  bool removed_from_waitqueues = false;
-  for (auto it = inode_waitqueues_.begin(); it != inode_waitqueues_.end();) {
-    if (remove_from_queue(it->second)) {
-      removed_from_waitqueues = true;
-    }
-    if (it->second.empty()) {
-      it = inode_waitqueues_.erase(it);
-    } else {
-      ++it;
-    }
-  }
-
-  if (!payload.inode.empty())
-    sim::core::MyDatabase::instance().abortTxn(payload.inode, owner);
-
-  if (!payload.inode.empty())
-    releaseLock(payload.inode, owner);
-
-  SIM_LOG_INFO(name(),
-               "revocation cleanup summary pending=%s waitqueues=%s",
-               removed_from_pending ? "true" : "false",
-               removed_from_waitqueues ? "true" : "false");
 }
 
 void MdsActor::requestOstTable() {
@@ -422,13 +347,47 @@ void MdsActor::respondToMetadataRequest(
     std::uint64_t id, const std::string &dst,
     const msg::MetadataRequest &request_payload, const std::string &inode) {
   msg::FileLayout layout{};
+  msg::FileLayout previous_layout{};
   const auto record_opt = sim::core::MyDatabase::instance().getFile(inode);
   const bool record_missing = !record_opt.has_value() || !record_opt->exists;
   if (!record_missing && !record_opt->stripes.empty()) {
     layout = buildLayoutFromRecord(*record_opt, inode);
   }
 
-  if (request_payload.write_lock && request_payload.desired_bytes > 0) {
+  const std::string owner = makeOwnerKey(dst, id);
+  bool stage_new_layout = false;
+
+  if (request_payload.regenerate_layout && request_payload.write_lock) {
+    // Client-driven (normal) migration: keep the current committed layout as
+    // `previous_layout` for the client to read from, generate a new same-size
+    // layout to write to (prioritizing the requested layout), and stage it on
+    // the SAME inode. Commit on the client's final release replaces the source;
+    // abort on failure keeps the old layout. No shadow inode, no swap.
+    previous_layout = layout;
+    const std::size_t desired_total = sumLayoutBytes(previous_layout);
+    if (desired_total == 0) {
+      // Nothing to migrate; return an empty new layout and stage nothing.
+      layout = msg::FileLayout{};
+      SIM_LOG_INFO(name(),
+                   "regenerate for inode=%s with empty source; no migration",
+                   inode.c_str());
+    } else {
+      msg::FileLayout new_layout = generateLayoutForDesired(
+          desired_total, request_payload.preferred_oss_count,
+          request_payload.requested_layout);
+      const std::size_t planned_total = sumLayoutBytes(new_layout);
+      if (new_layout.stripes.empty() || planned_total != desired_total) {
+        SIM_LOG_WARN(name(),
+                     "regenerate produced invalid layout for inode=%s "
+                     "planned=%zu desired=%zu; returning empty new layout",
+                     inode.c_str(), planned_total, desired_total);
+        layout = msg::FileLayout{};
+      } else {
+        layout = std::move(new_layout);
+        stage_new_layout = true;
+      }
+    }
+  } else if (request_payload.write_lock && request_payload.desired_bytes > 0) {
     const std::size_t desired_total = request_payload.desired_bytes;
     const bool has_existing_layout = !layout.stripes.empty();
     if (!has_existing_layout) {
@@ -450,6 +409,7 @@ void MdsActor::respondToMetadataRequest(
         // No retry path: return current (possibly partial/empty) layout and let
         // client finish with immediate partial/failure semantics.
       }
+      stage_new_layout = !layout.stripes.empty();
     } else if (request_payload.preferred_oss_count > 0) {
       SIM_LOG_INFO(name(),
                    "ignoring preferred_oss_count=%zu for existing inode=%s; "
@@ -472,21 +432,15 @@ void MdsActor::respondToMetadataRequest(
     }
   }
 
-  if (request_payload.write_lock && request_payload.desired_bytes > 0 &&
-      !layout.stripes.empty()) {
-    sim::core::FileRecord staged_record{};
-    staged_record.exists = true;
-    staged_record.stripes.reserve(layout.stripes.size());
-    std::size_t staged_bytes = 0;
+  if (stage_new_layout && !layout.stripes.empty()) {
+    std::vector<sim::core::StripeRecord> staged_stripes;
+    staged_stripes.reserve(layout.stripes.size());
     for (const auto &stripe : layout.stripes) {
-      const auto stripe_bytes = static_cast<std::size_t>(stripe.extent_bytes);
-      staged_record.stripes.push_back({stripe.ost_name, stripe_bytes});
-      staged_bytes += stripe_bytes;
+      staged_stripes.push_back(
+          {stripe.ost_name, static_cast<std::size_t>(stripe.extent_bytes)});
     }
-    staged_record.size_bytes = staged_bytes;
-    const std::string owner = makeOwnerKey(dst, id);
-    sim::core::MyDatabase::instance().beginTxn(
-        inode, owner, staged_record, request_payload.write_attempt_token);
+    sim::core::MyDatabase::instance().stageLayout(
+        inode, owner, staged_stripes, request_payload.write_attempt_token);
     SIM_LOG_INFO(name(),
                  "staged pending layout inode=%s owner=%s stripes=%zu desired=%zu preferred_oss_count=%zu write_attempt_token=%" PRIu64,
                  inode.c_str(), owner.c_str(), layout.stripes.size(),
@@ -498,6 +452,7 @@ void MdsActor::respondToMetadataRequest(
   const std::string layout_debug = layout.debug_string();
   auto payload =
       std::make_unique<msg::MetadataResponse>(inode, std::move(layout));
+  payload->previous_layout = std::move(previous_layout);
   core::Message response{id, name(), dst, std::move(payload)};
   sendAsync(dst, response);
 
@@ -581,84 +536,29 @@ void MdsActor::releaseLock(const std::string &inode, const std::string &owner) {
   sim::core::MyDatabase::instance().releaseLock(inode, owner);
 
   auto queue_it = inode_waitqueues_.find(inode);
-  if (queue_it == inode_waitqueues_.end())
-    return;
-
-  // Only iterate over requests that were already queued when this lock was
-  // released. A request that still cannot acquire the lock re-queues itself in
-  // processMetadataRequest(); reprocessing it in the same turn would cause a
-  // zero-time busy loop and stall the simulation clock.
-  const std::size_t queued_before_release = queue_it->second.size();
-  for (std::size_t i = 0; i < queued_before_release; ++i) {
-    auto next = std::move(queue_it->second.front());
-    queue_it->second.pop_front();
-    processMetadataRequest(std::move(next));
-    if (!ost_table_state_.isReady())
-      break;
-  }
-
-  if (queue_it->second.empty())
-    inode_waitqueues_.erase(queue_it);
-
-}
-
-void MdsActor::reclaimShadowExtents(std::uint64_t id, const std::string &inode,
-                                    const std::string &owner,
-                                    const std::string &reason) {
-  const auto staged_or_committed =
-      sim::core::MyDatabase::instance().getStagedOrCommitted(inode, owner);
-  if (!staged_or_committed.has_value()) {
-    SIM_LOG_WARN(name(), "reclaim skipped inode=%s owner=%s (no staged layout)",
-                 inode.c_str(), owner.c_str());
-    return;
-  }
-
-  dispatchReclaimForLayout(id, inode,
-                           buildLayoutFromRecord(*staged_or_committed, inode),
-                           reason);
-}
-
-void MdsActor::dispatchReclaimForLayout(std::uint64_t id,
-                                        const std::string &inode,
-                                        const msg::FileLayout &layout,
-                                        const std::string &reason) {
-  std::vector<msg::LayoutFailure::ExtentReport> extents;
-  extents.reserve(layout.stripes.size());
-  for (const auto &stripe : layout.stripes) {
-    if (stripe.ost_name.empty())
-      continue;
-    extents.push_back({stripe.ost_name, stripe.extent_bytes});
-  }
-  dispatchReclaimForExtents(id, inode, extents, reason);
-}
-
-void MdsActor::dispatchReclaimForExtents(
-    std::uint64_t id, const std::string &inode,
-    const std::vector<msg::LayoutFailure::ExtentReport> &extents,
-    const std::string &reason) {
-  std::unordered_map<std::string, std::size_t> extents_by_ost;
-  for (const auto &extent : extents) {
-    if (extent.ost_name.empty() || extent.extent_bytes == 0)
-      continue;
-    extents_by_ost[extent.ost_name] += extent.extent_bytes;
-  }
-  for (const auto &[ost_name, extent_bytes] : extents_by_ost) {
-    const auto oss_mailbox = resolveOssForOst(cached_table_, ost_name);
-    if (!oss_mailbox.has_value()) {
-      SIM_LOG_WARN(name(),
-                   "reclaim skipped inode=%s ost=%s: unresolved OSS mailbox",
-                   inode.c_str(), ost_name.c_str());
-      continue;
+  if (queue_it != inode_waitqueues_.end()) {
+    // Only iterate over requests that were already queued when this lock was
+    // released. A request that still cannot acquire the lock re-queues itself
+    // in processMetadataRequest(); reprocessing it in the same turn would
+    // cause a zero-time busy loop and stall the simulation clock.
+    const std::size_t queued_before_release = queue_it->second.size();
+    for (std::size_t i = 0; i < queued_before_release; ++i) {
+      auto next = std::move(queue_it->second.front());
+      queue_it->second.pop_front();
+      processMetadataRequest(std::move(next));
+      if (!ost_table_state_.isReady())
+        break;
     }
 
-    auto payload =
-        std::make_unique<msg::ReqReclaimExtent>(ost_name, extent_bytes, reason);
-    core::Message reclaim{id, name(), *oss_mailbox, std::move(payload)};
-    sendAsync(*oss_mailbox, reclaim);
-    SIM_LOG_INFO(name(), "requested extent reclaim inode=%s ost=%s bytes=%zu oss=%s",
-                 inode.c_str(), ost_name.c_str(), extent_bytes,
-                 oss_mailbox->c_str());
+    if (queue_it->second.empty())
+      inode_waitqueues_.erase(queue_it);
   }
+
+  // A Hercules request can arrive while a client still owns the inode lock
+  // (for example, immediately after the client enqueues its final release).
+  // Retry it after the release instead of returning a transient inode-busy
+  // failure to the caller.
+  drainPendingHerculesMigrations();
 }
 
 void MdsActor::handleLockRelease(const core::Message &msg,
@@ -681,15 +581,13 @@ void MdsActor::handleLockRelease(const core::Message &msg,
           payload.inode.c_str(), owner.c_str(), payload.write_attempt_token);
       return;
     }
-    if (!payload.final_result) {
-      if (payload.success &&
-          payload.reason == MIGRATION_SHADOW_CLEANUP_REASON) {
-        reclaimShadowExtents(msg.id, payload.inode, owner, payload.reason);
-      }
+    if (!payload.final_result || !payload.success) {
       SIM_LOG_INFO(
           name(),
-          "received non-final release inode=%s owner=%s; dropping pending txn",
-          payload.inode.c_str(), owner.c_str());
+          "aborting staged txn inode=%s owner=%s final_result=%s success=%s",
+          payload.inode.c_str(), owner.c_str(),
+          payload.final_result ? "true" : "false",
+          payload.success ? "true" : "false");
       sim::core::MyDatabase::instance().abortTxn(payload.inode, owner);
       releaseLock(payload.inode, owner);
       return;
@@ -703,21 +601,47 @@ void MdsActor::handleLockRelease(const core::Message &msg,
               : 0;
       const std::size_t stripe_count =
           committed_opt.has_value() ? committed_opt->stripes.size() : 0;
-      if (payload.success) {
-        SIM_LOG_INFO(name(),
-                     "committed final layout inode=%s stripes=%zu bytes=%zu",
-                     payload.inode.c_str(), stripe_count, committed_bytes);
-      } else {
-        SIM_LOG_INFO(name(),
-                     "committed partial layout inode=%s stripes=%zu bytes=%zu",
-                     payload.inode.c_str(), stripe_count, committed_bytes);
-      }
+      SIM_LOG_INFO(name(),
+                   "committed final layout inode=%s stripes=%zu bytes=%zu",
+                   payload.inode.c_str(), stripe_count, committed_bytes);
     } else {
       SIM_LOG_INFO(name(),
                    "commit skipped for inode=%s owner=%s (no staged txn)",
                    payload.inode.c_str(), owner.c_str());
     }
   }
+  // A client can time out after its metadata request has been queued but
+  // before MDS has granted the lock and sent MetadataResponse. Reuse the
+  // terminal release message to remove only that request, including the
+  // attempt-token fence so an old release cannot cancel a newer attempt.
+  const auto matches_request = [&](const MdsActorPendingMetadata &pending) {
+    if (pending.id != msg.id || pending.client != msg.src ||
+        pending.inode != payload.inode)
+      return false;
+    return payload.write_attempt_token == 0 ||
+           pending.request.write_attempt_token == payload.write_attempt_token;
+  };
+  bool removed_queued_request = false;
+  auto remove_matching = [&](auto &queue) {
+    const auto before = queue.size();
+    queue.erase(std::remove_if(queue.begin(), queue.end(), matches_request),
+                queue.end());
+    removed_queued_request |= before != queue.size();
+  };
+  remove_matching(pending_metadata_requests_);
+  for (auto it = inode_waitqueues_.begin(); it != inode_waitqueues_.end();) {
+    remove_matching(it->second);
+    if (it->second.empty())
+      it = inode_waitqueues_.erase(it);
+    else
+      ++it;
+  }
+  if (removed_queued_request) {
+    SIM_LOG_INFO(name(),
+                 "removed queued metadata request inode=%s owner=%s",
+                 payload.inode.c_str(), owner.c_str());
+  }
+
   releaseLock(payload.inode, owner);
 }
 
@@ -728,173 +652,141 @@ void MdsActor::handleShutdown(const core::Message &msg) {
   stop();
 }
 
-void MdsActor::handleLayoutFailure(const core::Message &msg,
-                                   const msg::LayoutFailure &failure) {
-  SIM_LOG_WARN(name(),
-               "received layout failure from %s inode=%s ost=%s detail=%s",
-               msg.src.c_str(), failure.inode.c_str(), failure.ost_name.c_str(),
-               failure.detail.c_str());
-  const std::string owner = makeOwnerKey(msg.src, msg.id);
-  const bool owner_has_staged =
-      sim::core::MyDatabase::instance().hasStagedTxn(failure.inode, owner);
-  const bool token_matches =
-      failure.write_attempt_token == 0 ||
-      sim::core::MyDatabase::instance().hasStagedTxn(
-          failure.inode, owner, failure.write_attempt_token);
-  if (owner_has_staged && !token_matches) {
-    SIM_LOG_WARN(name(),
-                 "ignoring stale layout failure inode=%s ost=%s token=%" PRIu64
-                 " (token mismatch)",
-                 failure.inode.c_str(), failure.ost_name.c_str(),
-                 failure.write_attempt_token);
-  } else if (owner_has_staged && !failure.ost_name.empty()) {
-    sim::core::MyDatabase::instance().markTxnFailure(
-        failure.inode, owner, failure.ost_name, failure.write_attempt_token);
-  }
-  if (!failure.completed_target_extents.empty() &&
-      (failure.write_attempt_token == 0 || token_matches)) {
-    dispatchReclaimForExtents(msg.id, failure.inode,
-                              failure.completed_target_extents,
-                              "normal-migrate-reclaim-target-on-failure");
-  }
-  if (!failure.ost_name.empty() && !owner_has_staged &&
-      failure.write_attempt_token == 0)
-    sim::core::MyDatabase::instance().markFailure(failure.inode,
-                                                  failure.ost_name);
-  // Layout failures are recorded and finalized by lock-release handling only.
-  (void)msg;
-}
-
-void MdsActor::handleSwapLayout(const core::Message& msg,
-                                const msg::ReqSwapLayout& payload) {
-  auto reply = [&](bool success, const std::string& detail) {
-    auto resp = std::make_unique<msg::RespSwapLayout>(
-        success, payload.inode_orig, payload.inode_shadow, detail);
-    core::Message response{msg.id, name(), msg.src, std::move(resp)};
-    sendAsync(msg.src, response);
-  };
-
-  if (payload.inode_orig.empty() || payload.inode_shadow.empty()) {
-    reply(false, "invalid-inode");
-    return;
-  }
-  if (payload.inode_orig == payload.inode_shadow) {
-    reply(false, "same-inode");
-    return;
-  }
-
-  const std::string owner = makeOwnerKey(msg.src, msg.id);
-  if (!sim::core::MyDatabase::instance().ownsExclusiveLock(payload.inode_orig,
-                                                            owner) ||
-      !sim::core::MyDatabase::instance().ownsExclusiveLock(payload.inode_shadow,
-                                                           owner)) {
-    reply(false, "lock-not-held");
-    return;
-  }
-
-  const auto source_record =
-      sim::core::MyDatabase::instance().getStagedOrCommitted(
-          payload.inode_orig, owner);
-  const auto shadow_record =
-      sim::core::MyDatabase::instance().getStagedOrCommitted(
-          payload.inode_shadow, owner);
-  if (!source_record.has_value() || !shadow_record.has_value()) {
-    reply(false, "missing-layout");
-    return;
-  }
-
-  const msg::FileLayout source_layout =
-      buildLayoutFromRecord(*source_record, payload.inode_orig);
-
-  const bool swapped = sim::core::MyDatabase::instance().swapLayouts(
-      payload.inode_orig, payload.inode_shadow, owner);
-  if (!swapped) {
-    reply(false, "swap-failed");
-    return;
-  }
-
-  dispatchReclaimForLayout(msg.id, payload.inode_orig, source_layout,
-                          "normal-migrate-reclaim-source");
-  SIM_LOG_INFO(name(), "swapped layouts inode_orig=%s inode_shadow=%s owner=%s",
-               payload.inode_orig.c_str(), payload.inode_shadow.c_str(),
-               owner.c_str());
-  reply(true, "ok");
-}
-
 void MdsActor::handleMigrateLayout(const core::Message &msg,
                                    const msg::ReqMigrateLayout &payload) {
+  processMigrateLayout(msg.id, msg.src, payload);
+}
+
+void MdsActor::processMigrateLayout(std::uint64_t id, const std::string &client,
+                                    const msg::ReqMigrateLayout &payload) {
   auto reply = [&](bool success, const std::string &detail,
                    std::size_t bytes_moved = 0) {
     auto resp = std::make_unique<msg::RespMigrateLayout>(
-        success, payload.inode, payload.strategy, bytes_moved, detail);
-    core::Message response{msg.id, name(), msg.src, std::move(resp)};
-    sendAsync(msg.src, response);
+        success, payload.path, payload.strategy, bytes_moved, detail);
+    core::Message response{id, name(), client, std::move(resp)};
+    sendAsync(client, response);
   };
 
-  if (payload.inode.empty()) {
-    reply(false, "invalid-inode");
+  if (payload.path.empty()) {
+    reply(false, "invalid-path");
     return;
   }
   if (payload.strategy == msg::MigrationStrategy::Normal) {
-    reply(false, "normal-strategy-use-client-copy-swap");
+    reply(false, "normal-strategy-use-metadata-regenerate");
+    return;
+  }
+  // The MDS owns all layout work, which needs the OST table to resolve OSS
+  // mailboxes and generate the target layout. If the table is not loaded yet,
+  // queue the request and retry on OST-table arrival (same as metadata
+  // requests) instead of failing on startup timing.
+  if (!ost_table_state_.isReady()) {
+    enqueueHerculesMigration({id, client, payload});
     return;
   }
 
-  const std::string owner = makeOwnerKey(msg.src, msg.id);
-  if (!sim::core::MyDatabase::instance().ownsExclusiveLock(payload.inode, owner)) {
-    reply(false, "lock-not-held");
-    return;
-  }
-
-  if (!startHerculesMigration(msg, payload, owner))
+  // Full separation: the MDS owns the lock and does all layout work. The inode
+  // is derived from the path (identity in this simulator).
+  const std::string inode = payload.path;
+  if (!startHerculesMigration(id, client, payload, inode))
     return;
 }
 
-bool MdsActor::startHerculesMigration(const core::Message &msg,
+void MdsActor::enqueueHerculesMigration(MdsActorPendingMigration request) {
+  const bool already_queued = std::ranges::any_of(
+      pending_hercules_migrations_,
+      [&](const MdsActorPendingMigration &queued) {
+        return queued.id == request.id && queued.client == request.client &&
+               queued.request.path == request.request.path;
+      });
+  if (already_queued) {
+    SIM_LOG_DEBUG(name(),
+                  "skip duplicate queued hercules migration id=%" PRIu64
+                  " from %s",
+                  request.id, request.client.c_str());
+    return;
+  }
+
+  pending_hercules_migrations_.push_back(std::move(request));
+  const auto &back = pending_hercules_migrations_.back();
+  SIM_LOG_INFO(name(),
+               "queued hercules migration id=%" PRIu64
+               " from %s (waiting for OST table or inode lock)",
+               back.id, back.client.c_str());
+}
+
+void MdsActor::drainPendingHerculesMigrations() {
+  if (!ost_table_state_.isReady())
+    return;
+  auto pending = std::move(pending_hercules_migrations_);
+  pending_hercules_migrations_.clear();
+  for (auto &req : pending)
+    processMigrateLayout(req.id, req.client, req.request);
+}
+
+bool MdsActor::startHerculesMigration(std::uint64_t id,
+                                      const std::string &client,
                                       const msg::ReqMigrateLayout &payload,
-                                      const std::string &owner) {
+                                      const std::string &inode) {
   auto reply = [&](bool success, const std::string &detail,
                    std::size_t bytes_moved = 0) {
     auto resp = std::make_unique<msg::RespMigrateLayout>(
-        success, payload.inode, payload.strategy, bytes_moved, detail);
-    core::Message response{msg.id, name(), msg.src, std::move(resp)};
-    sendAsync(msg.src, response);
+        success, inode, payload.strategy, bytes_moved, detail);
+    core::Message response{id, name(), client, std::move(resp)};
+    sendAsync(client, response);
   };
 
   for (const auto &entry : active_hercules_migrations_) {
-    if (entry.second != nullptr && entry.second->inode() == payload.inode) {
+    if (entry.second != nullptr && !entry.second->isCompleted() &&
+        entry.second->inode() == inode) {
       reply(false, "migration-already-in-flight");
       return false;
     }
   }
 
+  // The MDS acquires and holds the exclusive lock for the whole migration under
+  // its own owner key; it is released in HerculesMdsSession::complete().
+  const std::uint64_t migration_id = ++migration_counter_;
+  const std::string owner = makeOwnerKey(name(), migration_id);
+  if (!sim::core::MyDatabase::instance().tryAcquireLock(
+          inode, owner, sim::core::MyDatabase::LockMode::Exclusive)) {
+    // The request is valid but another client or migration currently owns the
+    // inode. Keep it pending and retry when that owner releases the lock.
+    enqueueHerculesMigration({id, client, payload});
+    return false;
+  }
+
   const auto source_opt =
-      sim::core::MyDatabase::instance().getStagedOrCommitted(payload.inode, owner);
+      sim::core::MyDatabase::instance().getStagedOrCommitted(inode, owner);
   if (!source_opt.has_value() || source_opt->stripes.empty()) {
+    releaseLock(inode, owner);
     reply(false, "missing-source-layout");
     return false;
   }
-  msg::FileLayout source_layout = buildLayoutFromRecord(*source_opt, payload.inode);
+  msg::FileLayout source_layout = buildLayoutFromRecord(*source_opt, inode);
   const std::size_t total_bytes = sumLayoutBytes(source_layout);
   if (total_bytes == 0) {
+    releaseLock(inode, owner);
     reply(true, "ok", 0);
     return true;
   }
 
+  // Generate the new layout based on the current one, prioritizing the
+  // client-requested layout when provided.
   msg::FileLayout target_layout = generateLayoutForDesired(
-      total_bytes, payload.preferred_oss_count, {});
-  if (target_layout.stripes.empty() || sumLayoutBytes(target_layout) < total_bytes) {
-    reply(false, "target-layout-insufficient");
+      total_bytes, payload.preferred_oss_count, payload.requested_layout);
+  if (target_layout.stripes.empty() || sumLayoutBytes(target_layout) != total_bytes) {
+    releaseLock(inode, owner);
+    reply(false, "target-layout-size-mismatch");
     return false;
   }
 
-  const std::uint64_t migration_id = ++migration_counter_;
   auto session = std::make_unique<HerculesMdsSession>(
-      *this, migration_id, msg.id, msg.src, owner, payload.inode, payload.strategy,
+      *this, migration_id, id, client, owner, inode, payload.strategy,
       std::move(source_layout), std::move(target_layout));
 
   std::string detail;
   if (!session->initialize(detail)) {
+    releaseLock(inode, owner);
     reply(false, detail.empty() ? "migration-init-failed" : detail);
     return false;
   }

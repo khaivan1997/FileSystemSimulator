@@ -39,7 +39,7 @@ struct  PfsRequestedStripe {
 
 // Operation/strategy selected via the task "mode" field.
 // Normal   -> plain read/write, no migration.
-// Migrate  -> layout migration using the Normal (client copy-and-swap) strategy.
+// Migrate  -> layout migration using the Normal same-inode transaction strategy.
 // Hercules -> layout migration using the server-side Hercules strategy.
 // Migrate and Hercules are valid on write tasks only.
 enum class PfsMode { Normal, Migrate, Hercules };
