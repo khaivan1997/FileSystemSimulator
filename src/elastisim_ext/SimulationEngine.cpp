@@ -36,6 +36,16 @@
  * jobStatistics(Configuration::get("job_statistics")); Fixed:    std::ofstream
  * jobStatistics(Configuration::get("job_statistics").get<std::string>());
  *
+ PROBLEM 2:
+ *   Upstream finalization stops only the ElastiSim actors. The Lustre actors
+ *   (client worker, MGS, MDS, OSS) keep waiting for messages, so the shared
+ *   SimGrid engine never terminates after the workload completes.
+ *
+ * FIX 2 (finalization block, "sent Lustre shutdown signal"):
+ *   Send sim::fs::lustre_sim::msg::Shutdown to the ElastiSimClientWorker
+ *   mailbox before SCHEDULER_FINALIZE. The worker fails in-flight sessions and
+ *   forwards the shutdown to the MGS, which fans it out to the OSSes and MDS.
+ *
  * =============================================================================
  */
 

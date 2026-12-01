@@ -37,7 +37,7 @@ CMake will clone ElastiSim into `external/elastisim` if it is missing (network a
    ```
 3. Run the simulator (from another terminal):
    ```
-   ./build/FileSystemSimulator config/elastisim_config.json $mode --log=root.threshold:verbose
+   ./build/FileSystemSimulator config/elastisim_config.json integrated --log=root.threshold:info
    
    Fileoutput clion
    ./cmake-build-debug/FileSystemSimulator config/elastisim_config.json > output/runninglog 2>&1
@@ -48,3 +48,26 @@ CMake will clone ElastiSim into `external/elastisim` if it is missing (network a
 
 Note: The simulator blocks on scheduling events until the scheduler connects to
 the `zmq_url` specified in `config/elastisim_config.json`.
+
+### Logging levels
+
+Logging is configured at runtime with SimGrid's `--log` option; it is intentionally
+not part of `elastisim_config.json`.
+
+Use concise output with:
+
+```
+./build/FileSystemSimulator config/elastisim_config.json integrated --log=root.threshold:info
+```
+
+Enable detailed DEBUG output when diagnosing a request:
+
+```
+./build/FileSystemSimulator config/elastisim_config.json integrated --log=root.threshold:debug
+```
+
+To enable DEBUG only for Lustre clients, use:
+
+```
+--log=fs_client.threshold:debug
+```

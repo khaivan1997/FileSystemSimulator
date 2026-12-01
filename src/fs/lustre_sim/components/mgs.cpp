@@ -53,7 +53,7 @@ void MgsActor::handleMessage(const core::Message &msg) {
   SIM_LOG_DEBUG(name(), "received id=%" PRIu64 " from %s payload=%s", msg.id,
                 msg.src.c_str(), payload_desc.c_str());
 
-  if (auto *shutdown = msg.as<msg::Shutdown>()) {
+  if (msg.as<msg::Shutdown>()) {
     handleShutdown(msg);
     return;
   }
@@ -171,7 +171,17 @@ void MgsActor::handleShutdown(const core::Message &msg) {
   for (const auto &mailbox : known_oss_mailboxes_)
     send_shutdown(mailbox);
   send_shutdown(params_.broadcast_mailbox);
+  // A send only completes once the receiver posts a get, so an already
+  // stopped receiver would otherwise keep this loop (and the simulation) alive.
+  constexpr double kDrainTimeoutSeconds = 10.0;
+  const double drain_deadline =
+      simgrid::s4u::Engine::get_clock() + kDrainTimeoutSeconds;
   while (hasPendingSends()) {
+    if (simgrid::s4u::Engine::get_clock() >= drain_deadline) {
+      SIM_LOG_WARN(name(), "shutdown drain timed out after %.1f s",
+                   kDrainTimeoutSeconds);
+      break;
+    }
     reapPendingSends();
     simgrid::s4u::this_actor::sleep_for(defaults::ACTOR_POLL_INTERVAL_SECONDS);
   }
@@ -184,8 +194,6 @@ void MgsActor::handleProblemReport(const core::Message &msg,
                "received problem report from %s inode=%s ost=%s detail=%s",
                msg.src.c_str(), report.inode.c_str(), report.ost_name.c_str(),
                report.detail.c_str());
-  (void)msg;
-  (void)report;
 }
 
 bool MgsActor::hasAllOssReports() const {

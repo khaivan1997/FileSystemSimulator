@@ -22,6 +22,16 @@
  *   Explicitly convert JSON values to std::string before passing to
  *   std::ofstream, using the shared helper in elastisim_ext/json_compat.hpp.
  *
+ * PROBLEM 2:
+ *   When every non-loopback link is a configured PFS link (same-network test
+ *   cases), numberOfLinks is 0 and network_activity was written as 0/0 = nan.
+ *   Empty node lists and zero PFS bandwidth had the same division/pop_back
+ *   hazards.
+ *
+ * FIX 2:
+ *   network_activity and the relative PFS columns write 0 when the divisor is
+ *   0, and the pop_back calls on the comma-joined strings are guarded.
+ *
  * =============================================================================
  */
 
@@ -62,7 +72,9 @@ void Sensing::operator()() const {
 		nodeNames += node->getHostName() + ",";
 		nodes.push_back(node);
 	}
-	nodeNames.pop_back();
+	if (!nodeNames.empty()) {
+		nodeNames.pop_back();
+	}
 
 	std::vector<std::string> pfsReadLinks = Configuration::get("pfs_read_links");
 	std::vector<std::string> pfsWriteLinks = Configuration::get("pfs_write_links");
@@ -108,10 +120,14 @@ void Sensing::operator()() const {
 			}
 			nodeGpuUtilizations += gpus.empty() ? "0," : std::to_string(totalGpuUtilization / gpus.size()) + ",";
 		}
-		nodeCpuUtilizations.pop_back();
+		if (!nodeCpuUtilizations.empty()) {
+			nodeCpuUtilizations.pop_back();
+		}
 		cpuUtilization << nodeCpuUtilizations << std::endl;
 		nodeCpuUtilizations.clear();
-		nodeGpuUtilizations.pop_back();
+		if (!nodeGpuUtilizations.empty()) {
+			nodeGpuUtilizations.pop_back();
+		}
 		gpuUtilization << nodeGpuUtilizations << std::endl;
 		nodeGpuUtilizations.clear();
 
@@ -120,7 +136,8 @@ void Sensing::operator()() const {
 			networkUsage += link->get_load() / link->get_bandwidth();
 		}
 		networkActivity << time << ",";
-		networkActivity << networkUsage / numberOfLinks << std::endl;
+		// All links can be PFS links (same-network case); report 0 instead of NaN.
+		networkActivity << (numberOfLinks > 0 ? networkUsage / numberOfLinks : 0.0) << std::endl;
 
 		pfsRead = PlatformManager::getPfsReadUtilization();
 		pfsWrite = PlatformManager::getPfsWriteUtilization();
@@ -128,8 +145,8 @@ void Sensing::operator()() const {
 		pfsUtilization << time << ",";
 		pfsUtilization << pfsRead << ",";
 		pfsUtilization << pfsWrite << ",";
-		pfsUtilization << pfsRead / pfsReadBandwidth << ",";
-		pfsUtilization << pfsWrite / pfsWriteBandwidth << std::endl;
+		pfsUtilization << (pfsReadBandwidth > 0 ? pfsRead / pfsReadBandwidth : 0.0) << ",";
+		pfsUtilization << (pfsWriteBandwidth > 0 ? pfsWrite / pfsWriteBandwidth : 0.0) << std::endl;
 
 		simgrid::s4u::this_actor::sleep_for(sensingInterval);
 	}

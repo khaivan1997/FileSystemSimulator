@@ -40,6 +40,7 @@ private:
 public:
 	PfsReadTask(const std::string& name, const std::string& iterations, bool synchronized, bool asynchronous,
 				const std::optional<std::vector<double>>& ioSizes, const std::optional<std::string>& ioModel,
+				const std::optional<std::vector<double>>& bandwidths, const std::string& bandwidthModel,
 				VectorPattern ioPattern);
 
 	void setOverrides(sim::elastisim_ext::PfsRequestOverrides overrides) { overrides_ = std::move(overrides); }

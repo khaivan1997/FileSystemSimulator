@@ -114,12 +114,12 @@ void AutoSimulatedClient::handleMessage(const core::Message &msg) {
     layout_ = metadata->layout;
     stripe_completed_.assign(layout_.stripes.size(), false);
     stripe_inflight_.assign(layout_.stripes.size(), false);
-    stripe_sent_at_.assign(layout_.stripes.size(), 0.0);
+    stripe_sent_at_.assign(layout_.stripes.size(), kNotSent);
     inflight_count_ = 0;
     io_started_ = false;
     any_error_ = false;
     error_reason_.clear();
-    SIM_LOG_INFO(actor_name_, "session=%" PRIu64 " metadata inode=%s layout=%s",
+    SIM_LOG_DEBUG(actor_name_, "session=%" PRIu64 " metadata inode=%s layout=%s",
                  session_id_, metadata->inode.c_str(),
                  metadata->layout.debug_string().c_str());
     requestIo();
@@ -149,10 +149,10 @@ void AutoSimulatedClient::handleMessage(const core::Message &msg) {
 
     const double disk_duration = io->disk_duration_seconds;
     double cycle_duration = disk_duration;
-    if (idx < stripe_sent_at_.size() && stripe_sent_at_[idx] > 0.0) {
+    if (idx < stripe_sent_at_.size() && stripe_sent_at_[idx] >= 0.0) {
       cycle_duration =
           simgrid::s4u::Engine::get_clock() - stripe_sent_at_[idx];
-      stripe_sent_at_[idx] = 0.0;
+      stripe_sent_at_[idx] = kNotSent;
     }
     if (idx < stripe_inflight_.size() && stripe_inflight_[idx]) {
       stripe_inflight_[idx] = false;
@@ -185,7 +185,7 @@ void AutoSimulatedClient::handleMessage(const core::Message &msg) {
 
     if (io->success) {
       stripe_completed_[idx] = true;
-      SIM_LOG_INFO(
+      SIM_LOG_DEBUG(
           actor_name_,
           "session=%" PRIu64
           " IO success stripe=%zu bytes=%zu used=%s disk_duration=%.6f cycle_duration=%.6f",
@@ -276,7 +276,7 @@ void AutoSimulatedClient::requestMetadataForPath(
   enqueue(std::move(message));
   if (params_.io_mode != ClientIoMode::Migrate)
     awaiting_metadata_ = true;
-  if (first_metadata_timestamp_ == 0.0) {
+  if (first_metadata_timestamp_ < 0.0) {
     first_metadata_timestamp_ = simgrid::s4u::Engine::get_clock();
     if (params_.session_timeout_seconds > 0.0)
       timeout_deadline_ =
@@ -304,7 +304,7 @@ void AutoSimulatedClient::requestIo() {
   if (stripe_inflight_.size() != layout_.stripes.size())
     stripe_inflight_.assign(layout_.stripes.size(), false);
   if (stripe_sent_at_.size() != layout_.stripes.size())
-    stripe_sent_at_.assign(layout_.stripes.size(), 0.0);
+    stripe_sent_at_.assign(layout_.stripes.size(), kNotSent);
 
   for (std::size_t i = 0; i < layout_.stripes.size(); ++i) {
     if (layout_.stripes[i].extent_bytes == 0) {
@@ -411,7 +411,7 @@ void AutoSimulatedClient::releaseLockForInode(const std::string& inode,
                                               const std::string& reason,
                                               bool success,
                                               bool final_result) {
-  SIM_LOG_INFO(
+  SIM_LOG_DEBUG(
       actor_name_,
       "session=%" PRIu64 " releasing lock inode=%s reason=%s success=%s",
       session_id_, inode.c_str(), reason.c_str(), success ? "true" : "false");
@@ -433,7 +433,7 @@ bool AutoSimulatedClient::tick() {
   const double now = simgrid::s4u::Engine::get_clock();
   if (!timed_out_ && timeout_deadline_ > 0.0 && now >= timeout_deadline_) {
     const double elapsed =
-        first_metadata_timestamp_ > 0.0 ? now - first_metadata_timestamp_ : 0.0;
+        first_metadata_timestamp_ >= 0.0 ? now - first_metadata_timestamp_ : 0.0;
     SIM_LOG_WARN(actor_name_,
                  "session=%" PRIu64
                  " timing out after %.3f seconds (reason=timeout)",
@@ -471,7 +471,7 @@ void AutoSimulatedClient::handleTimeout() {
   if (!stripe_inflight_.empty())
     std::fill(stripe_inflight_.begin(), stripe_inflight_.end(), false);
   if (!stripe_sent_at_.empty())
-    std::fill(stripe_sent_at_.begin(), stripe_sent_at_.end(), 0.0);
+    std::fill(stripe_sent_at_.begin(), stripe_sent_at_.end(), kNotSent);
   releaseLock("timeout", false);
   if (!final_outcome_set_) {
     final_outcome_set_ = true;

@@ -60,7 +60,10 @@ struct IoRequest : public sim::core::MessagePayload {
     return oss.str();
   }
 
-  std::size_t payload_size_bytes() const override { return size; }
+  // Read data travels back in RespIoDone; only writes carry data to the OSS.
+  std::size_t payload_size_bytes() const override {
+    return op == Operation::Write ? size : 0;
+  }
 };
 
 struct RespIoDone : public sim::core::MessagePayload {

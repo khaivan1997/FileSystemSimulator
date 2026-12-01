@@ -42,9 +42,11 @@ XBT_LOG_EXTERNAL_DEFAULT_CATEGORY(fs_client);
 PfsWriteTask::PfsWriteTask(
     const std::string &name, const std::string &iterations, bool synchronized,
     bool asynchronous, const std::optional<std::vector<double>> &ioSizes,
-    const std::optional<std::string> &ioModel, VectorPattern ioPattern)
+    const std::optional<std::string> &ioModel,
+    const std::optional<std::vector<double>> &bandwidths,
+    const std::string &bandwidthModel, VectorPattern ioPattern)
     : IoTask(name, iterations, synchronized, asynchronous, ioSizes, ioModel,
-             ioPattern) {}
+             bandwidths, bandwidthModel, ioPattern) {}
 
 void PfsWriteTask::execute(const Node *node, const Job *job,
                            const std::vector<Node *> &nodes, int rank,
@@ -126,13 +128,19 @@ PfsWriteTask::executeAsync(const Node *node, const Job *job,
         "job=" + job_id + " inode=" + inode + " op=" + op_label + " bytes=" +
             std::to_string(descriptor.bytes));
 
-    SIM_LOG_INFO(
+    SIM_LOG_DEBUG(
         actor_name,
         "PfsWriteTask rank=%d submitting async %s inode=%s bytes=%zu", rank,
         op_label.c_str(), inode.c_str(), descriptor.bytes);
     const auto handle = ElastiSimClient::instance().performIoAsync(
         descriptor, [actor_name, job_id, inode, op_label,
                      bytes = descriptor.bytes](const auto &record) {
+          SIM_LOG_INFO(actor_name,
+                       "io_summary job=%s op=%s inode=%s bytes=%zu "
+                       "duration=%.6f status=%s",
+                       job_id.c_str(), op_label.c_str(), inode.c_str(), bytes,
+                       record.duration_seconds,
+                       record.success ? "success" : "failure");
           sim::core::events::EventBus::instance()
               .emplace<sim::core::events::IoCorrelationEvent>(
                   actor_name, job_id, inode, bytes, op_label, record.success,
@@ -145,7 +153,7 @@ PfsWriteTask::executeAsync(const Node *node, const Job *job,
         });
     const auto mailbox = ElastiSimClient::instance().completionMailbox(
         handle, actor_name);
-    SIM_LOG_INFO(actor_name,
+    SIM_LOG_DEBUG(actor_name,
                  "PfsWriteTask rank=%d waiting completion mailbox=%s handle=%" PRIu64,
                  rank, mailbox.c_str(), handle.id);
     auto activity = simgrid::s4u::Mailbox::by_name(mailbox)->get_async();

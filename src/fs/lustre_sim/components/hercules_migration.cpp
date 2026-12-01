@@ -10,26 +10,6 @@
 XBT_LOG_EXTERNAL_DEFAULT_CATEGORY(fs_mds);
 
 namespace sim::fs::lustre_sim {
-namespace {
-
-const msg::OstEntry *findOstEntry(const std::vector<msg::OstEntry> &table,
-                                  std::string_view ost_name) {
-  for (const auto &entry : table) {
-    if (entry.name == ost_name)
-      return &entry;
-  }
-  return nullptr;
-}
-
-std::optional<std::string>
-resolveOssForOst(const std::vector<msg::OstEntry> &table,
-                 std::string_view ost_name) {
-  if (const auto *entry = findOstEntry(table, ost_name))
-    return entry->oss_mailbox;
-  return std::nullopt;
-}
-
-} // namespace
 
 MdsActor::HerculesMdsSession::HerculesMdsSession(
     MdsActor &mds, std::uint64_t migration_id, std::uint64_t request_id,

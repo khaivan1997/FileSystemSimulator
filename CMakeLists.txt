@@ -86,7 +86,6 @@ set(ELASTISIM_SOURCES
   ${ELASTISIM_SOURCE_DIR}/src/tasks/BusyWaitTask.cpp
   ${ELASTISIM_SOURCE_DIR}/src/tasks/CombinedTask.cpp
   ${ELASTISIM_SOURCE_DIR}/src/tasks/BurstBufferWriteTask.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/elastisim_ext/Sensing.cpp
   ${ELASTISIM_SOURCE_DIR}/src/system/JobSubmitter.cpp
   ${ELASTISIM_SOURCE_DIR}/src/software/Application.cpp
   ${ELASTISIM_SOURCE_DIR}/src/system/WalltimeMonitor.cpp

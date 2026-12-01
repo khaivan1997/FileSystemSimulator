@@ -86,7 +86,7 @@ void MdsActor::run() {
 void MdsActor::handleMessage(const core::Message &msg) {
   const auto payload_desc =
       msg.payload ? msg.payload->debug_string() : std::string("<null>");
-  SIM_LOG_INFO(name(), "received id=%" PRIu64 " from %s payload=%s", msg.id,
+  SIM_LOG_DEBUG(name(), "received id=%" PRIu64 " from %s payload=%s", msg.id,
                msg.src.c_str(), payload_desc.c_str());
 
   if (auto *metadata_req = msg.as<msg::MetadataRequest>()) {
@@ -145,7 +145,7 @@ void MdsActor::handleOstTableResponse(
     pending_request_id_ = 0;
   }
 
-  SIM_LOG_INFO(name(), "updated OST table (%zu entries)", cached_table_.size());
+  SIM_LOG_DEBUG(name(), "updated OST table (%zu entries)", cached_table_.size());
 
   if (ost_table_state_.isReady()) {
     drainPendingMetadataRequests();
@@ -166,7 +166,7 @@ void MdsActor::requestOstTable() {
                         std::move(payload)};
   sendAsync(params_.mgs_mailbox, request);
   setOstTableStateRefreshInFlight();
-  SIM_LOG_INFO(name(), "requested OST table from %s id=%" PRIu64,
+  SIM_LOG_DEBUG(name(), "requested OST table from %s id=%" PRIu64,
                params_.mgs_mailbox.c_str(), request.id);
 }
 
@@ -456,7 +456,7 @@ void MdsActor::respondToMetadataRequest(
   core::Message response{id, name(), dst, std::move(payload)};
   sendAsync(dst, response);
 
-  SIM_LOG_INFO(name(),
+  SIM_LOG_DEBUG(name(),
                "-> %s MetadataResponse{id=%" PRIu64 ", inode=%s, layout=%s}, ",
                dst.c_str(), response.id, inode.c_str(), layout_debug.c_str());
 
@@ -805,6 +805,12 @@ void MdsActor::handleServerMigratePlanResponse(
     return;
   if (it->second != nullptr)
     it->second->onPlanAck(msg, payload);
+  // onPlanAck may complete the session, release the inode lock and start a
+  // queued migration, which inserts into the map and can rehash it. Look the
+  // entry up again instead of reusing the old iterator.
+  it = active_hercules_migrations_.find(payload.migration_id);
+  if (it == active_hercules_migrations_.end())
+    return;
   if (it->second == nullptr || it->second->isCompleted())
     active_hercules_migrations_.erase(it);
 }

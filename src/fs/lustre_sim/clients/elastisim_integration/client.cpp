@@ -437,7 +437,11 @@ bool ElastiSimClient::completeRequest(const LustreRequestHandle &handle,
     it->second.success = success;
     it->second.detail = std::move(detail);
     it->second.completion_time = simgrid::s4u::Engine::get_clock();
-    it->second.duration_seconds = duration;
+    // Measure from beginRequest so mailbox and worker-queue wait are included;
+    // the worker-side `duration` argument starts at session pickup.
+    it->second.duration_seconds =
+        it->second.completion_time.value() - it->second.start_time;
+    (void)duration;
     record = it->second;
     callback = record.on_complete;
     record.on_complete = {};

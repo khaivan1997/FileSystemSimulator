@@ -204,7 +204,7 @@ bool OssActor::handleIoDataRequest(const core::Message& msg) {
       sendAsync(msg.src, response);
       const auto response_desc =
           response.payload ? response.payload->debug_string() : std::string("<null>");
-      SIM_LOG_INFO(name(), "-> %s id=%" PRIu64 " payload=%s", msg.src.c_str(),
+      SIM_LOG_DEBUG(name(), "-> %s id=%" PRIu64 " payload=%s", msg.src.c_str(),
                    response.id, response_desc.c_str());
     } else if (started.pending_io.has_value()) {
       pending_io_.emplace_back(msg.id, msg.src, simple_ost,
@@ -232,7 +232,7 @@ bool OssActor::handleIoDataRequest(const core::Message& msg) {
   sendAsync(msg.src, response);
   const auto response_desc =
       response.payload ? response.payload->debug_string() : std::string("<null>");
-  SIM_LOG_INFO(name(), "-> %s id=%" PRIu64 " payload=%s", msg.src.c_str(),
+  SIM_LOG_DEBUG(name(), "-> %s id=%" PRIu64 " payload=%s", msg.src.c_str(),
                response.id, response_desc.c_str());
   // Simulation simplification: do not push write-feedback extents from OSS to
   // MDS. The write lifecycle is finalized only through client->MDS lock
@@ -243,7 +243,7 @@ bool OssActor::handleIoDataRequest(const core::Message& msg) {
 void OssActor::handleRequest(const core::Message &msg) {
   const auto payload_desc =
       msg.payload ? msg.payload->debug_string() : std::string("<null>");
-  SIM_LOG_INFO(name(), "received id=%" PRIu64 " from %s payload=%s", msg.id,
+  SIM_LOG_DEBUG(name(), "received id=%" PRIu64 " from %s payload=%s", msg.id,
                msg.src.c_str(), payload_desc.c_str());
 
   if (handleShutdownMessage(msg) ||
@@ -306,7 +306,7 @@ void OssActor::pollPendingIo() {
     sendAsync(response.dst, response);
     const auto response_desc = response.payload ? response.payload->debug_string()
                                                 : std::string("<null>");
-    SIM_LOG_INFO(name(), "-> %s id=%" PRIu64 " payload=%s",
+    SIM_LOG_DEBUG(name(), "-> %s id=%" PRIu64 " payload=%s",
                  response.dst.c_str(), response.id, response_desc.c_str());
 
     if (i + 1 < pending_io_.size())

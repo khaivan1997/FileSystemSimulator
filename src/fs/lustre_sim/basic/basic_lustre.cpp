@@ -303,7 +303,12 @@ void BasicLustre::registerActors(simgrid::s4u::Engine &engine) {
     engine.add_actor(mailbox, host, [oss]() { oss->run(); });
   }
   engine.add_actor("ClientAnchor", host_client,
-                   []() { simgrid::s4u::this_actor::sleep_for(1e9); });
+                   []() {
+                     // Keep the client host available while Lustre actors run,
+                     // but do not keep the simulation alive after finalization.
+                     simgrid::s4u::Actor::self()->daemonize();
+                     simgrid::s4u::this_actor::sleep_for(1e9);
+                   });
 }
 
 void BasicLustre::finish() {

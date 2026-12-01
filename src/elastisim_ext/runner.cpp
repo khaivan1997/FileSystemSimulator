@@ -27,8 +27,11 @@
 
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <simgrid/s4u.hpp>
+
+#include <json.hpp>
 
 namespace sim::integration {
 
@@ -42,10 +45,38 @@ std::filesystem::path resolve_project_root(const std::filesystem::path &exe_dir)
 }
 
 std::filesystem::path resolve_platform_path(
-    const std::filesystem::path &fallback) {
+    const std::filesystem::path &fallback, const char *config_file) {
   const char *override_platform = std::getenv("FS_PLATFORM_FILE");
   if (override_platform != nullptr && *override_platform != '\0')
     return std::filesystem::path(override_platform);
+
+  if (config_file != nullptr && *config_file != '\0') {
+    try {
+      std::ifstream stream(config_file);
+      const nlohmann::json config = nlohmann::json::parse(stream);
+      if (config.contains("platform_file") &&
+          config["platform_file"].is_string()) {
+        const std::filesystem::path configured_platform =
+            config["platform_file"].get<std::string>();
+        if (configured_platform.is_absolute())
+          return configured_platform;
+
+        const auto from_working_directory =
+            std::filesystem::weakly_canonical(configured_platform);
+        if (std::filesystem::exists(from_working_directory))
+          return from_working_directory;
+
+        const auto config_path =
+            std::filesystem::weakly_canonical(std::filesystem::path(config_file));
+        return (config_path.parent_path() / configured_platform).lexically_normal();
+      }
+    } catch (const std::exception &error) {
+      SIM_LOG_WARN("ElastiSimRunner",
+                   "unable to read platform_file from config=%s: %s",
+                   config_file, error.what());
+    }
+  }
+
   return fallback;
 }
 
@@ -69,7 +100,8 @@ int ElastiSimRunner::run(int argc, char *argv[]) {
   const auto repo_root = resolve_project_root(exe_path.parent_path());
   const auto default_platform =
       (repo_root / "config" / "integrated" / "cluster_star.xml").lexically_normal();
-  const auto platform_path = resolve_platform_path(default_platform);
+  const char *config_file = argc >= 2 ? argv[1] : nullptr;
+  const auto platform_path = resolve_platform_path(default_platform, config_file);
   const std::string platform_path_string = platform_path.string();
   SIM_LOG_INFO("ElastiSimRunner", "loading platform path=%s exists=%s",
                platform_path_string.c_str(),

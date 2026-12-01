@@ -26,10 +26,13 @@
 #include "Node.h"
 #include "core/report/event_bus.hpp"
 #include "core/report/events.hpp"
+#include "core/simulation/logging.hpp"
 #include "fs/lustre_sim/clients/elastisim_integration/client.hpp"
 #include "fs/lustre_sim/config/runtime_flags.hpp"
 
 #include <simgrid/s4u.hpp>
+
+XBT_LOG_EXTERNAL_DEFAULT_CATEGORY(fs_client);
 
 using sim::integration::ElastiSimClient;
 using sim::integration::ElastiSimIoDescriptor;
@@ -38,9 +41,11 @@ using sim::integration::IoOperation;
 PfsReadTask::PfsReadTask(
     const std::string &name, const std::string &iterations, bool synchronized,
     bool asynchronous, const std::optional<std::vector<double>> &ioSizes,
-    const std::optional<std::string> &ioModel, VectorPattern ioPattern)
+    const std::optional<std::string> &ioModel,
+    const std::optional<std::vector<double>> &bandwidths,
+    const std::string &bandwidthModel, VectorPattern ioPattern)
     : IoTask(name, iterations, synchronized, asynchronous, ioSizes, ioModel,
-             ioPattern) {}
+             bandwidths, bandwidthModel, ioPattern) {}
 
 void PfsReadTask::execute(const Node *node, const Job *job,
                           const std::vector<Node *> &nodes, int rank,
@@ -115,6 +120,12 @@ PfsReadTask::executeAsync(const Node *node, const Job *job,
     const auto handle = ElastiSimClient::instance().performIoAsync(
         descriptor, [actor_name, job_id, inode,
                      bytes = descriptor.bytes](const auto &record) {
+          SIM_LOG_INFO(actor_name,
+                       "io_summary job=%s op=Read inode=%s bytes=%zu "
+                       "duration=%.6f status=%s",
+                       job_id.c_str(), inode.c_str(), bytes,
+                       record.duration_seconds,
+                       record.success ? "success" : "failure");
           sim::core::events::EventBus::instance()
               .emplace<sim::core::events::IoCorrelationEvent>(
                   actor_name, job_id, inode, bytes, "Read", record.success,

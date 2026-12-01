@@ -105,6 +105,7 @@ private:
   std::vector<bool> stripe_completed_;
   std::vector<bool> stripe_inflight_;
   std::vector<bool> stale_inflight_;
+  static constexpr double kNotSent = -1.0;
   std::vector<double> stripe_sent_at_;
   bool io_started_{false};
   std::size_t inflight_count_{0};
@@ -118,7 +119,7 @@ private:
   bool lock_held_{false};
   std::uint64_t write_attempt_token_{0};
   bool timed_out_{false};
-  double first_metadata_timestamp_{0.0};
+  double first_metadata_timestamp_{-1.0};
   double timeout_deadline_{0.0};
   bool final_outcome_set_{false};
   bool final_success_{false};
